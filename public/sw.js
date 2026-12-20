@@ -1,5 +1,5 @@
 /* HUMAN SHIELD — Minimal offline-safe service worker */
-const CACHE_NAME = 'human-shield-shell-v1';
+const CACHE_NAME = 'human-shield-shell-v2';
 const APP_SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg'];
 
 self.addEventListener('install', (event) => {
@@ -38,8 +38,8 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Only cache same-origin app shell & static assets
-  if (url.origin !== self.location.origin) return;
+  // Only cache same-origin app shell & static assets; never intercept /api/
+  if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return;
 
   // Network-first for navigation requests so updates arrive cleanly
   if (request.mode === 'navigate') {

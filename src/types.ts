@@ -87,6 +87,39 @@ export interface FourFactorAnswers {
   likelyRisk: string;
 }
 
+export interface OnlineRdapSummary {
+  available: boolean;
+  reason?: 'not_found' | 'unsupported_tld' | 'timeout' | 'unavailable';
+  createdAt?: string;
+  updatedAt?: string;
+  expiresAt?: string;
+  ageDays?: number;
+  isNewlyRegistered: boolean;
+  status: string[];
+  registrar?: string;
+}
+
+export interface OnlineDnsSummary {
+  available: boolean;
+  status?: number;
+  a: string[];
+  aaaa: string[];
+  mx: string[];
+  hasMailRecords: boolean;
+  privateIpDetected: boolean;
+}
+
+export interface OnlineCheckIntel {
+  domain: string;
+  checkedAt: string;
+  cached: boolean;
+  rdap: OnlineRdapSummary;
+  dns: OnlineDnsSummary;
+  riskSignals: string[];
+  privacyNote?: string;
+  disclaimer?: string;
+}
+
 export interface CheckResult {
   id: string;
   type: CheckType;
@@ -99,6 +132,8 @@ export interface CheckResult {
   recommendationKey: RecommendationKey;
   technicalDetails?: { label: string; value: string }[];
   sha256Hash?: string;
+  onlineIntel?: OnlineCheckIntel;
+  onlineFallback?: boolean;
 }
 
 export type ReasonCode =

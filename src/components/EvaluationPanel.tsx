@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Check,
   Copy,
+  Globe,
   HelpCircle,
   MessageSquareText,
   Printer,
@@ -13,6 +14,7 @@ import {
 import type { CheckResult, LanguageCode, VerdictStatus } from '../types';
 import type { TranslationPack } from '../i18n/types';
 import { ACTION_COPY } from '../i18n/actions';
+import { ONLINE_COPY } from '../i18n/online';
 
 interface EvaluationPanelProps {
   t: TranslationPack;
@@ -84,6 +86,7 @@ export function EvaluationPanel({ t, language, result }: EvaluationPanelProps) {
   const [copiedHash, setCopiedHash] = useState(false);
   const [copiedReply, setCopiedReply] = useState(false);
   const actions = ACTION_COPY[language];
+  const onlineCopy = ONLINE_COPY[language];
 
   const handleCopyHash = async (hash: string) => {
     if (await copyTextReliable(hash)) {
@@ -320,6 +323,113 @@ export function EvaluationPanel({ t, language, result }: EvaluationPanelProps) {
             {result.sha256Hash}
           </code>
           <p className="mt-1.5 text-[11px] text-slate-500">{t.form.file.hashPrivacyNote}</p>
+        </div>
+      )}
+
+      {/* Optional online domain intelligence (RDAP + DNS) or seamless local fallback note */}
+      {result.onlineIntel && (
+        <div className="border-t border-slate-100 pt-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <h4 className="text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5">
+              <Globe className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
+              <span>{onlineCopy.sectionTitle}</span>
+            </h4>
+            <span className="text-[11px] text-slate-500">
+              {onlineCopy.sourceOnline} · {result.onlineIntel.cached ? onlineCopy.cachedLabel : onlineCopy.liveLabel}
+            </span>
+          </div>
+
+          <div className="space-y-2 text-xs">
+            {result.onlineIntel.rdap.isNewlyRegistered && (
+              <p className="text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-1.5">
+                {onlineCopy.rdapNewDomain}
+              </p>
+            )}
+            {result.onlineIntel.dns.privateIpDetected && (
+              <p className="text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-1.5">
+                {onlineCopy.dnsPrivateIp}
+              </p>
+            )}
+            {result.onlineIntel.dns.available &&
+              result.onlineIntel.dns.a.length === 0 &&
+              result.onlineIntel.dns.aaaa.length === 0 && (
+                <p className="text-slate-700 bg-slate-50 border border-slate-200 rounded-md px-2.5 py-1.5">
+                  {onlineCopy.dnsNoRecords}
+                </p>
+              )}
+
+            <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5">
+              {result.onlineIntel.rdap.available && result.onlineIntel.rdap.ageDays !== undefined ? (
+                <div className="flex items-baseline gap-2 min-w-0">
+                  <dt className="text-slate-500 shrink-0">{onlineCopy.rdapAgeLabel}:</dt>
+                  <dd className="font-mono text-slate-800 tabular-nums">
+                    {result.onlineIntel.rdap.ageDays} {onlineCopy.rdapDaysSuffix}
+                  </dd>
+                </div>
+              ) : (
+                <div className="sm:col-span-2 text-slate-600">{onlineCopy.rdapUnavailable}</div>
+              )}
+
+              {result.onlineIntel.rdap.createdAt && (
+                <div className="flex items-baseline gap-2 min-w-0">
+                  <dt className="text-slate-500 shrink-0">{onlineCopy.rdapCreatedLabel}:</dt>
+                  <dd className="font-mono text-slate-800 tabular-nums truncate">
+                    {result.onlineIntel.rdap.createdAt.slice(0, 10)}
+                  </dd>
+                </div>
+              )}
+
+              {result.onlineIntel.rdap.registrar && (
+                <div className="flex items-baseline gap-2 min-w-0 sm:col-span-2">
+                  <dt className="text-slate-500 shrink-0">{onlineCopy.rdapRegistrarLabel}:</dt>
+                  <dd className="text-slate-800 truncate">{result.onlineIntel.rdap.registrar}</dd>
+                </div>
+              )}
+
+              {result.onlineIntel.rdap.status.length > 0 && (
+                <div className="flex items-baseline gap-2 min-w-0 sm:col-span-2">
+                  <dt className="text-slate-500 shrink-0">{onlineCopy.rdapStatusLabel}:</dt>
+                  <dd className="font-mono text-[11px] text-slate-700 break-words">
+                    {result.onlineIntel.rdap.status.slice(0, 3).join(', ')}
+                  </dd>
+                </div>
+              )}
+
+              {result.onlineIntel.dns.a.length > 0 && (
+                <div className="flex items-baseline gap-2 min-w-0">
+                  <dt className="text-slate-500 shrink-0">{onlineCopy.dnsLabelA}:</dt>
+                  <dd className="font-mono text-slate-800 truncate" title={result.onlineIntel.dns.a.join(', ')}>
+                    {result.onlineIntel.dns.a.slice(0, 2).join(', ')}
+                  </dd>
+                </div>
+              )}
+
+              {result.onlineIntel.dns.aaaa.length > 0 && (
+                <div className="flex items-baseline gap-2 min-w-0">
+                  <dt className="text-slate-500 shrink-0">{onlineCopy.dnsLabelAAAA}:</dt>
+                  <dd className="font-mono text-slate-800 truncate" title={result.onlineIntel.dns.aaaa.join(', ')}>
+                    {result.onlineIntel.dns.aaaa.slice(0, 1).join(', ')}
+                  </dd>
+                </div>
+              )}
+
+              {result.onlineIntel.dns.mx.length > 0 && (
+                <div className="flex items-baseline gap-2 min-w-0 sm:col-span-2">
+                  <dt className="text-slate-500 shrink-0">{onlineCopy.dnsLabelMX}:</dt>
+                  <dd className="font-mono text-slate-800 truncate" title={result.onlineIntel.dns.mx.join(', ')}>
+                    {result.onlineIntel.dns.mx.slice(0, 2).join(', ')}
+                  </dd>
+                </div>
+              )}
+            </dl>
+            <p className="text-[11px] text-slate-500">{onlineCopy.noFilesNote}</p>
+          </div>
+        </div>
+      )}
+
+      {!result.onlineIntel && result.onlineFallback && (
+        <div className="border-t border-slate-100 pt-3">
+          <p className="text-xs text-slate-500">{onlineCopy.fallbackNote}</p>
         </div>
       )}
 

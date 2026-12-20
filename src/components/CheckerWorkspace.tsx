@@ -3,6 +3,7 @@ import { FileUp, Info, Loader2, QrCode, RotateCcw, ShieldCheck } from 'lucide-re
 import type { CheckResult, CheckType, LanguageCode, PaymentInput } from '../types';
 import type { TranslationPack } from '../i18n/types';
 import { ACTION_COPY } from '../i18n/actions';
+import { ONLINE_COPY } from '../i18n/online';
 import {
   analyzeCaller,
   analyzeFile,
@@ -13,6 +14,12 @@ import {
   computeSha256Hex,
 } from '../utils/analyzer';
 import { decodeQrImageFile } from '../utils/qrDecoder';
+import {
+  extractFirstUrlFromMessage,
+  extractLookupDomain,
+  inspectDomainOnline,
+  mergeOnlineIntelIntoResult,
+} from '../utils/onlineInspect';
 
 interface CheckerWorkspaceProps {
   t: TranslationPack;
@@ -30,6 +37,9 @@ export function CheckerWorkspace({
   onClearResult,
 }: CheckerWorkspaceProps) {
   const actions = ACTION_COPY[language];
+  const onlineCopy = ONLINE_COPY[language];
+  const [useOnlineCheck, setUseOnlineCheck] = useState(false);
+  const [isCheckingOnline, setIsCheckingOnline] = useState(false);
   // Link state
   const [linkUrl, setLinkUrl] = useState('');
   const [linkSender, setLinkSender] = useState('');
@@ -258,15 +268,22 @@ export function CheckerWorkspace({
     }
   };
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     let result: CheckResult;
+    let onlineCandidate: string | null = null;
+
     switch (activeType) {
       case 'link':
         result = analyzeLink({ url: linkUrl, claimedSender: linkSender }, t, language);
+        onlineCandidate = extractLookupDomain(linkUrl);
         break;
       case 'message':
         result = analyzeMessage({ sender: msgSender, text: msgText }, t, language);
+        {
+          const embedded = extractFirstUrlFromMessage(msgText);
+          onlineCandidate = embedded ? extractLookupDomain(embedded) : null;
+        }
         break;
       case 'caller':
         result = analyzeCaller(
@@ -295,6 +312,7 @@ export function CheckerWorkspace({
         break;
       case 'qr':
         result = analyzeQr({ payload: qrPayload, context: qrContext }, t, language);
+        onlineCandidate = extractLookupDomain(qrPayload);
         break;
       case 'file':
         result = analyzeFile(
@@ -309,6 +327,22 @@ export function CheckerWorkspace({
         );
         break;
     }
+
+    if (useOnlineCheck && onlineCandidate) {
+      setIsCheckingOnline(true);
+      try {
+        const intel = await inspectDomainOnline(onlineCandidate);
+        if (intel) {
+          onResult(mergeOnlineIntelIntoResult(result, intel, t));
+        } else {
+          onResult({ ...result, onlineFallback: true });
+        }
+      } finally {
+        setIsCheckingOnline(false);
+      }
+      return;
+    }
+
     onResult(result);
   };
 
@@ -770,15 +804,43 @@ export function CheckerWorkspace({
         )}
       </div>
 
+      {/* Optional online domain check (link / message / qr only; files stay strictly local) */}
+      {(activeType === 'link' || activeType === 'message' || activeType === 'qr') && (
+        <div className="mt-5 pt-4 border-t border-slate-100">
+          <label className="flex items-start gap-2.5 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={useOnlineCheck}
+              onChange={(e) => setUseOnlineCheck(e.target.checked)}
+              className="mt-0.5 w-4 h-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+            />
+            <span className="min-w-0">
+              <span className="block text-xs sm:text-[13px] font-medium text-slate-800">
+                {onlineCopy.toggleLabel}
+              </span>
+              <span className="block mt-0.5 text-[11px] sm:text-xs text-slate-500 leading-relaxed">
+                {onlineCopy.privacyDisclosure}
+              </span>
+            </span>
+          </label>
+        </div>
+      )}
+
       {/* Action footer */}
-      <div className="mt-6 pt-5 border-t border-slate-100 flex flex-wrap items-center gap-3">
+      <div className="mt-5 pt-4 border-t border-slate-100 flex flex-wrap items-center gap-3">
         <button
           type="submit"
-          disabled={!canSubmit()}
+          disabled={!canSubmit() || isCheckingOnline}
           className="inline-flex items-center justify-center gap-2 px-5 py-2.5 min-h-[42px] rounded-lg bg-blue-700 hover:bg-blue-800 disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed text-white text-sm font-medium transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
         >
-          <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
-          <span className="whitespace-nowrap">{t.form.checkNow}</span>
+          {isCheckingOnline ? (
+            <Loader2 className="w-4 h-4 shrink-0 animate-spin" aria-hidden="true" />
+          ) : (
+            <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+          )}
+          <span className="whitespace-nowrap">
+            {isCheckingOnline ? onlineCopy.checking : t.form.checkNow}
+          </span>
         </button>
 
         <button
