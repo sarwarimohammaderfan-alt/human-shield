@@ -89,6 +89,7 @@ export default function App() {
       {/* Clean 3-zone top bar */}
       <Header
         t={t}
+        language={language}
         onOpenPricing={() => setIsPricingOpen(true)}
       />
 

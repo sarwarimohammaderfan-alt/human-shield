@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="HUMAN SHIELD">
+  <rect width="512" height="512" rx="108" fill="#1d4ed8" />
+  <path
+    d="M256 108c-38 28-88 42-132 48 0 112 44 196 132 248 88-52 132-136 132-248-44-6-94-20-132-48z"
+    fill="#ffffff"
+  />
+  <path
+    d="M256 140c-30 21-68 33-102 38 2 88 35 154 102 195 67-41 100-107 102-195-34-5-72-17-102-38z"
+    fill="#1d4ed8"
+  />
+  <path
+    d="M214 256l30 30 56-62"
+    fill="none"
+    stroke="#ffffff"
+    stroke-width="24"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+</svg>
