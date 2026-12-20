@@ -1,0 +1,6 @@
+{
+  "name": "HUMAN SHIELD",
+  "description": "A pre-action digital safety checker explaining risk signals for links, messages, callers, payments, QR codes, and files across 15 languages.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
