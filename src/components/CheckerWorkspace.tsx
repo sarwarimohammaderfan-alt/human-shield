@@ -263,10 +263,10 @@ export function CheckerWorkspace({
     let result: CheckResult;
     switch (activeType) {
       case 'link':
-        result = analyzeLink({ url: linkUrl, claimedSender: linkSender }, t);
+        result = analyzeLink({ url: linkUrl, claimedSender: linkSender }, t, language);
         break;
       case 'message':
-        result = analyzeMessage({ sender: msgSender, text: msgText }, t);
+        result = analyzeMessage({ sender: msgSender, text: msgText }, t, language);
         break;
       case 'caller':
         result = analyzeCaller(
@@ -294,7 +294,7 @@ export function CheckerWorkspace({
         );
         break;
       case 'qr':
-        result = analyzeQr({ payload: qrPayload, context: qrContext }, t);
+        result = analyzeQr({ payload: qrPayload, context: qrContext }, t, language);
         break;
       case 'file':
         result = analyzeFile(

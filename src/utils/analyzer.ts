@@ -10,7 +10,9 @@ import type {
   RecommendationKey,
   VerdictStatus,
 } from '../types';
+import type { LanguageCode } from '../types';
 import type { TranslationPack } from '../i18n/types';
+import { URL_SIGNAL_NOTES } from '../i18n/urlNotes';
 
 const KNOWN_OFFICIAL_DOMAINS = [
   'gov',
@@ -38,17 +40,36 @@ const KNOWN_OFFICIAL_DOMAINS = [
 
 const URL_SHORTENERS = new Set([
   'bit.ly',
+  'bit.do',
   'tinyurl.com',
   't.co',
+  't.ly',
   'goo.gl',
   'ow.ly',
   'is.gd',
+  'v.gd',
   'buff.ly',
   'cutt.ly',
   'rb.gy',
   'shorturl.at',
+  'short.io',
   'tiny.cc',
   'rebrand.ly',
+  'bl.ink',
+  'lnkd.in',
+  'youtu.be',
+  'amzn.to',
+  'fb.me',
+  's.id',
+  'soo.gd',
+  'cli.gs',
+  'qr.ae',
+  'trib.al',
+  'dub.sh',
+  'shorte.st',
+  'adf.ly',
+  'linktr.ee',
+  'x.co',
 ]);
 
 const SUSPICIOUS_TLDS = new Set([
@@ -158,10 +179,84 @@ function normalizeUrl(raw: string): URL | null {
   }
 }
 
+function detectRawIpKind(host: string): 'IPv4' | 'IPv6' | 'Numeric IP' | null {
+  const clean = host.replace(/^\[|\]$/g, '');
+
+  // Standard dotted IPv4 (0-255 octets)
+  const ipv4Match = clean.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4Match) {
+    const octets = ipv4Match.slice(1).map((n) => Number(n));
+    if (octets.every((n) => n >= 0 && n <= 255)) {
+      return 'IPv4';
+    }
+  }
+
+  // Hex or octal obfuscated IPv4 (e.g. 0x7f.0.0.1 or 0177.0.0.1)
+  if (/^(0x[0-9a-f]+|0[0-7]*|\d+)(\.(0x[0-9a-f]+|0[0-7]*|\d+)){1,3}$/i.test(clean) && !/^[a-z]/i.test(clean)) {
+    return 'IPv4';
+  }
+
+  // Single integer decimal or hex IP (e.g. http://2130706433 or http://0x7f000001)
+  if (/^\d{8,10}$/.test(clean) || /^0x[0-9a-f]{7,8}$/i.test(clean)) {
+    return 'Numeric IP';
+  }
+
+  // IPv6 (compressed, full, or IPv4-mapped like ::ffff:192.0.2.1)
+  if (clean.includes(':') && /^[0-9a-fA-F:.]+$/.test(clean)) {
+    return 'IPv6';
+  }
+
+  return null;
+}
+
 function isIpHost(host: string): boolean {
-  const ipv4 = /^(\d{1,3}\.){3}\d{1,3}$/;
-  const ipv6 = /^\[?[0-9a-fA-F:]+\]?$/;
-  return ipv4.test(host) || (host.includes(':') && ipv6.test(host));
+  return detectRawIpKind(host) !== null;
+}
+
+function extractAuthorityPart(rawUrl: string): string {
+  const withoutScheme = rawUrl.trim().replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, '');
+  const endIdx = withoutScheme.search(/[/?#]/);
+  return endIdx === -1 ? withoutScheme : withoutScheme.slice(0, endIdx);
+}
+
+function detectUserinfoTrick(rawUrl: string, parsed: URL): { decoyPrefix: string } | null {
+  const authority = extractAuthorityPart(rawUrl);
+  const rawAtIndex = authority.lastIndexOf('@');
+  const encodedAtIndex = authority.toLowerCase().lastIndexOf('%40');
+
+  if (parsed.username || parsed.password) {
+    const decoy = parsed.password ? `${parsed.username}:${parsed.password}` : parsed.username;
+    return { decoyPrefix: decoy || authority.slice(0, Math.max(0, rawAtIndex)) };
+  }
+
+  if (rawAtIndex !== -1) {
+    return { decoyPrefix: authority.slice(0, rawAtIndex) };
+  }
+
+  if (encodedAtIndex !== -1) {
+    return { decoyPrefix: authority.slice(0, encodedAtIndex) };
+  }
+
+  return null;
+}
+
+function detectPunycodeOrHomograph(rawAuthority: string, host: string): string | null {
+  const rawHost = rawAuthority.includes('@')
+    ? rawAuthority.slice(rawAuthority.lastIndexOf('@') + 1).split(':')[0] ?? ''
+    : rawAuthority.split(':')[0] ?? '';
+
+  const labels = host.split('.');
+  const punyLabel = labels.find((label) => label.startsWith('xn--') || label.includes('xn--'));
+  if (punyLabel) {
+    return punyLabel;
+  }
+
+  // Raw input contains non-ASCII Unicode letters/scripts that browsers convert to punycode
+  if (/[^\x00-\x7f]/.test(rawHost)) {
+    return rawHost;
+  }
+
+  return null;
 }
 
 function isOfficialDomain(host: string): boolean {
@@ -176,7 +271,7 @@ function isOfficialDomain(host: string): boolean {
 
 function getTld(host: string): string {
   const parts = host.toLowerCase().split('.').filter(Boolean);
-  return parts.length > 1 ? parts[parts.length - 1] : '';
+  return parts.length > 1 ? parts[parts.length - 1] ?? '' : '';
 }
 
 function looksLikeBrandSpoof(host: string): boolean {
@@ -202,6 +297,9 @@ function inspectUrlSignals(rawUrl: string): {
   parsed: URL | null;
   riskPoints: number;
   isOfficial: boolean;
+  isShortener: boolean;
+  userinfoDecoy: string | null;
+  rawIpKind: 'IPv4' | 'IPv6' | 'Numeric IP' | null;
   reasons: ReasonEntry[];
   details: { label: string; value: string }[];
 } {
@@ -211,13 +309,17 @@ function inspectUrlSignals(rawUrl: string): {
 
   const trimmed = rawUrl.trim();
   const hasExplicitScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed);
+  const authority = extractAuthorityPart(trimmed);
   const parsed = normalizeUrl(trimmed);
 
-  if (!parsed || !parsed.hostname.includes('.') && !isIpHost(parsed.hostname)) {
+  if (!parsed || (!parsed.hostname.includes('.') && !isIpHost(parsed.hostname))) {
     return {
       parsed: null,
       riskPoints: 30,
       isOfficial: false,
+      isShortener: false,
+      userinfoDecoy: null,
+      rawIpKind: null,
       reasons: [{ code: 'url_invalid' }],
       details: [{ label: 'Input', value: trimmed.slice(0, 80) }],
     };
@@ -225,16 +327,24 @@ function inspectUrlSignals(rawUrl: string): {
 
   const host = parsed.hostname.toLowerCase();
   const protocol = parsed.protocol;
-  const tld = getTld(host);
-  const official = isOfficialDomain(host);
+  const rawIpKind = detectRawIpKind(host);
+  const tld = rawIpKind ? '' : getTld(host);
+  const userinfo = detectUserinfoTrick(trimmed, parsed);
+  const homographToken = detectPunycodeOrHomograph(authority, host);
+  const isShortener = !rawIpKind && URL_SHORTENERS.has(host.replace(/^www\./, ''));
+  const official = !userinfo && !rawIpKind && !homographToken && !isShortener && isOfficialDomain(host);
 
   details.push({ label: 'Protocol', value: hasExplicitScheme ? protocol.replace(':', '').toUpperCase() : 'Default HTTPS (assumed)' });
   details.push({ label: 'Host', value: host });
+  if (rawIpKind) details.push({ label: 'Host type', value: rawIpKind });
+  if (userinfo) details.push({ label: 'Decoy before @', value: userinfo.decoyPrefix.slice(0, 48) });
+  if (homographToken) details.push({ label: 'IDN / Punycode', value: homographToken.slice(0, 48) });
   if (tld) details.push({ label: 'TLD', value: `.${tld}` });
   if (parsed.pathname && parsed.pathname !== '/') {
     details.push({ label: 'Path', value: parsed.pathname.slice(0, 64) });
   }
 
+  // Protocol check
   if (hasExplicitScheme && protocol === 'http:') {
     reasons.push({ code: 'http_insecure' });
     riskPoints += 35;
@@ -242,40 +352,54 @@ function inspectUrlSignals(rawUrl: string): {
     reasons.push({ code: 'https_present' });
   }
 
-  if (trimmed.includes('@')) {
-    reasons.push({ code: 'embedded_credentials' });
+  // 1. Punycode / IDN homograph detection (xn-- or non-ASCII hostname)
+  if (homographToken) {
+    reasons.push({ code: 'punycode_idn', detail: homographToken });
+    riskPoints += 50;
+  }
+
+  // 2. Raw IPv4 / IPv6 / numeric IP hostname
+  if (rawIpKind) {
+    reasons.push({ code: 'ip_address_host', detail: `${rawIpKind}: ${host}` });
     riskPoints += 55;
   }
 
-  if (isIpHost(host)) {
-    reasons.push({ code: 'ip_address_host' });
-    riskPoints += 55;
+  // 3. Userinfo @ trick strictly inside the authority section (no false positive on paths like youtube.com/@user)
+  if (userinfo) {
+    reasons.push({
+      code: 'embedded_credentials',
+      detail: `${userinfo.decoyPrefix.slice(0, 28)} → ${host}`,
+    });
+    riskPoints += 65;
   }
 
-  if (host.includes('xn--')) {
-    reasons.push({ code: 'punycode_idn' });
-    riskPoints += 45;
+  // 4. Excessive subdomain depth (4+ labels on non-IP hosts)
+  if (!rawIpKind) {
+    const labels = host.split('.').filter(Boolean);
+    if (labels.length >= 4) {
+      const isSimpleOfficial = official && labels.length === 4 && labels[0] === 'www';
+      if (!isSimpleOfficial) {
+        details.push({ label: 'Domain depth', value: `${labels.length} labels` });
+        reasons.push({ code: 'excessive_subdomains', detail: `${labels.length} labels` });
+        riskPoints += labels.length >= 5 ? 35 : 20;
+      }
+    }
   }
 
-  if (URL_SHORTENERS.has(host.replace(/^www\./, ''))) {
-    reasons.push({ code: 'url_shortener' });
+  // 5. Common URL shorteners (hidden destination marked unverified)
+  if (isShortener) {
+    reasons.push({ code: 'url_shortener', detail: host });
     riskPoints += 40;
   }
 
-  if (SUSPICIOUS_TLDS.has(tld)) {
+  if (tld && SUSPICIOUS_TLDS.has(tld)) {
     reasons.push({ code: 'suspicious_tld', detail: `.${tld}` });
     riskPoints += 35;
   }
 
-  if (looksLikeBrandSpoof(host)) {
+  if (!rawIpKind && looksLikeBrandSpoof(host)) {
     reasons.push({ code: 'lookalike_domain', detail: host });
     riskPoints += 55;
-  }
-
-  const labels = host.split('.');
-  if (labels.length >= 5) {
-    reasons.push({ code: 'excessive_subdomains', detail: `${labels.length} levels` });
-    riskPoints += 25;
   }
 
   const pathAndQuery = `${parsed.pathname}${parsed.search}`.toLowerCase();
@@ -284,13 +408,22 @@ function inspectUrlSignals(rawUrl: string): {
     riskPoints += 25;
   }
 
-  if (official && riskPoints < 35) {
+  if (official && riskPoints < 30) {
     reasons.push({ code: 'known_official_domain', detail: host });
-  } else if (!official && riskPoints < 35) {
+  } else if (!official && !isShortener && riskPoints < 30) {
     reasons.push({ code: 'unverified_domain', detail: host });
   }
 
-  return { parsed, riskPoints, isOfficial: official, reasons, details };
+  return {
+    parsed,
+    riskPoints,
+    isOfficial: official,
+    isShortener,
+    userinfoDecoy: userinfo ? userinfo.decoyPrefix : null,
+    rawIpKind,
+    reasons,
+    details,
+  };
 }
 
 function scoreToVerdict(points: number, isOfficial: boolean, isClearSafe: boolean): VerdictStatus {
@@ -309,10 +442,58 @@ export async function computeSha256Hex(file: File): Promise<string> {
     .join('');
 }
 
-export function analyzeLink(input: LinkInput, t: TranslationPack): CheckResult {
+const CORE_URL_ATTACK_CODES = new Set<ReasonEntry['code']>([
+  'punycode_idn',
+  'ip_address_host',
+  'embedded_credentials',
+  'excessive_subdomains',
+  'url_shortener',
+]);
+
+function formatWhereGoesForUrl(
+  parsed: URL | null,
+  fallback: string,
+  info: { isShortener: boolean; userinfoDecoy: string | null; rawIpKind: 'IPv4' | 'IPv6' | 'Numeric IP' | null },
+  notes: (typeof URL_SIGNAL_NOTES)[LanguageCode]
+): string {
+  if (!parsed) return fallback;
+  if (info.isShortener) {
+    return `${parsed.hostname} → ${notes.hiddenShortener}`;
+  }
+  if (info.userinfoDecoy) {
+    return `${notes.userinfoRealHost} ${parsed.hostname} (${parsed.protocol}//${parsed.hostname}${parsed.pathname})`;
+  }
+  if (info.rawIpKind) {
+    return `${parsed.hostname} — ${notes.rawIpLabel}`;
+  }
+  return parsed.href;
+}
+
+function localizeUrlReasons(
+  reasons: ReasonEntry[],
+  notes: (typeof URL_SIGNAL_NOTES)[LanguageCode]
+): ReasonEntry[] {
+  return reasons.map((reason) => {
+    if (reason.code === 'excessive_subdomains' && reason.detail) {
+      const count = reason.detail.match(/\d+/)?.[0];
+      if (count) {
+        return { ...reason, detail: `${count} ${notes.excessiveLabelsSuffix}` };
+      }
+    }
+    return reason;
+  });
+}
+
+export function analyzeLink(
+  input: LinkInput,
+  t: TranslationPack,
+  language: LanguageCode = 'en'
+): CheckResult {
   const urlAnalysis = inspectUrlSignals(input.url);
   const verdict = scoreToVerdict(urlAnalysis.riskPoints, urlAnalysis.isOfficial, false);
   const sender = input.claimedSender?.trim();
+  const notes = URL_SIGNAL_NOTES[language];
+  const whereGoes = formatWhereGoesForUrl(urlAnalysis.parsed, input.url.trim(), urlAnalysis, notes);
 
   return {
     id: makeId(),
@@ -324,19 +505,24 @@ export function analyzeLink(input: LinkInput, t: TranslationPack): CheckResult {
     factors: {
       whoSent: sender ? `${t.factorText.claimedSender} ${sender}` : t.factorText.unknownSender,
       whatAsked: urlAnalysis.parsed ? `${urlAnalysis.parsed.hostname}${urlAnalysis.parsed.pathname}` : t.factorText.noClearRequest,
-      whereGoes: urlAnalysis.parsed ? urlAnalysis.parsed.href : input.url.trim(),
+      whereGoes,
       likelyRisk: getRiskFactorText(verdict, t),
     },
-    reasonKeys: urlAnalysis.reasons,
+    reasonKeys: localizeUrlReasons(urlAnalysis.reasons, notes),
     recommendationKey: getRecommendationKey(verdict),
     technicalDetails: urlAnalysis.details,
   };
 }
 
-export function analyzeMessage(input: MessageInput, t: TranslationPack): CheckResult {
+export function analyzeMessage(
+  input: MessageInput,
+  t: TranslationPack,
+  language: LanguageCode = 'en'
+): CheckResult {
   const text = input.text.trim();
   const lower = text.toLowerCase();
   const sender = input.sender.trim();
+  const notes = URL_SIGNAL_NOTES[language];
   const reasons: ReasonEntry[] = [];
   const details: { label: string; value: string }[] = [];
   let riskPoints = 0;
@@ -351,7 +537,10 @@ export function analyzeMessage(input: MessageInput, t: TranslationPack): CheckRe
   const hasGiftCrypto = /\b(gift card|itunes card|steam card|google play card|bitcoin|btc|usdt|crypto|wallet|seed phrase|recovery phrase|گیفت کارت|بطاقة هدايا|گفٹ کارڈ|hediye|geschenkkarte|carte cadeau|tarjeta regalo|крипт|礼品卡|ギフトカード|기프트카드|गिफ्ट कार्ड)\b/i.test(text);
   const hasPrizeThreat = /\b(congratulations|you won|winner|lottery|prize|arrest|warrant|court summons|police|tax penalty|جایزه|فزت|انعام|gewonnen|gagné|ganaste|выиграли|中奖|当選|당첨|इनाम)\b/i.test(text);
 
-  const urlMatches = text.match(/https?:\/\/[^\s]+|www\.[^\s]+|[a-z0-9-]+\.(xyz|top|click|link|tk|ml|gq|bit\.ly|tinyurl\.com|com|net|org|gov)(\/[^\s]*)?/gi) ?? [];
+  const urlMatches =
+    text.match(
+      /https?:\/\/[^\s]+|www\.[^\s]+|\b(?:bit\.ly|bit\.do|tinyurl\.com|t\.co|t\.ly|goo\.gl|ow\.ly|is\.gd|v\.gd|buff\.ly|cutt\.ly|rb\.gy|shorturl\.at|short\.io|tiny\.cc|rebrand\.ly|dub\.sh|s\.id|x\.co)(?:\/[^\s]*)?|\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?(?:\/[^\s]*)?|\b(?:[a-z0-9-]+\.(?:com|net|org|gov|edu|io|co|bank|app|xyz|top|info|biz|uk|de|fr|ir|ru|cn|jp)|[a-z0-9._-]+:[a-z0-9._-]+)@[a-z0-9.-]+\.[a-z]{2,}(?:\/[^\s]*)?|\b[a-z0-9._-]+@[a-z0-9.-]+\.[a-z]{2,}\/[^\s]*|(?<![@a-z0-9.-])(?:xn--)?[a-z0-9-]+\.(?:xyz|top|click|link|tk|ml|gq|com|net|org|gov)(?:\/[^\s]*)?/gi
+    ) ?? [];
 
   if (hasOtp) {
     reasons.push({ code: 'msg_otp_request' });
@@ -379,14 +568,23 @@ export function analyzeMessage(input: MessageInput, t: TranslationPack): CheckRe
   }
 
   let firstLinkTarget = '';
+  let firstLinkWhereGoes = '';
   let linkIsOfficial = false;
   if (urlMatches.length > 0 && urlMatches[0]) {
     firstLinkTarget = urlMatches[0];
     details.push({ label: 'Detected link', value: firstLinkTarget.slice(0, 72) });
     reasons.push({ code: 'msg_embedded_link', detail: firstLinkTarget.slice(0, 48) });
     const linkCheck = inspectUrlSignals(firstLinkTarget);
+    firstLinkWhereGoes = formatWhereGoesForUrl(linkCheck.parsed, firstLinkTarget, linkCheck, notes);
+    const urlAttackReasons = localizeUrlReasons(
+      linkCheck.reasons.filter((r) => CORE_URL_ATTACK_CODES.has(r.code)),
+      notes
+    );
+    if (urlAttackReasons.length > 0) {
+      reasons.push(...urlAttackReasons);
+    }
     if (linkCheck.riskPoints >= 30) {
-      riskPoints += Math.min(45, linkCheck.riskPoints);
+      riskPoints += Math.min(55, linkCheck.riskPoints);
     } else if (linkCheck.isOfficial) {
       linkIsOfficial = true;
     } else {
@@ -426,7 +624,7 @@ export function analyzeMessage(input: MessageInput, t: TranslationPack): CheckRe
     factors: {
       whoSent: sender || t.factorText.unknownSender,
       whatAsked: requestedItems.length > 0 ? requestedItems.join(', ') : t.factorText.noClearRequest,
-      whereGoes: firstLinkTarget || (sender || t.factorText.unknownSender),
+      whereGoes: firstLinkWhereGoes || firstLinkTarget || (sender || t.factorText.unknownSender),
       likelyRisk: getRiskFactorText(verdict, t),
     },
     reasonKeys: reasons,
@@ -592,14 +790,20 @@ export function analyzePayment(input: PaymentInput, t: TranslationPack): CheckRe
   };
 }
 
-export function analyzeQr(input: QrInput, t: TranslationPack): CheckResult {
+export function analyzeQr(
+  input: QrInput,
+  t: TranslationPack,
+  language: LanguageCode = 'en'
+): CheckResult {
   const payload = input.payload.trim();
   const context = input.context.trim();
+  const notes = URL_SIGNAL_NOTES[language];
   const reasons: ReasonEntry[] = [];
   const details: { label: string; value: string }[] = [];
   let riskPoints = 0;
   let isOfficial = false;
   let isPlainTextSafe = false;
+  let whereGoes = payload.slice(0, 90);
 
   if (!payload) {
     return {
@@ -622,7 +826,19 @@ export function analyzeQr(input: QrInput, t: TranslationPack): CheckResult {
 
   const lower = payload.toLowerCase();
   const isPaymentUri = /^(upi|bitcoin|ethereum|litecoin|payto|solana|paypal|venmo|cashapp|pix):/i.test(lower);
-  const isUrl = /^https?:\/\//i.test(lower) || /^[a-z0-9-]+\.[a-z]{2,}(\/|$)/i.test(lower);
+  const isBareIpUrl =
+    /^\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?(?:\/|$)/i.test(payload) ||
+    /^\[[0-9a-fA-F:.]+\](?::\d+)?(?:\/|$)/.test(payload);
+  const isUserinfoUrl =
+    /^(?:[^\s/?#@:]+\.(?:com|net|org|gov|edu|io|co|bank|app|xyz|top|info|biz|uk|de|fr|ir|ru|cn|jp)|[^\s/?#@]+:[^\s/?#@]+)@[^\s/?#]+\.[^\s/?#]+/i.test(payload) ||
+    /^[^\s/?#]+@[^\s/?#]+\.[^\s/?#]+\//i.test(payload);
+  const isIdnBareUrl = !/\s/.test(payload) && /[^\x00-\x7f]/.test(payload) && /^[^\s/?#]+\.[a-z]{2,}(?::\d+)?(?:\/|$)/i.test(payload);
+  const isUrl =
+    /^https?:\/\//i.test(lower) ||
+    isBareIpUrl ||
+    isUserinfoUrl ||
+    isIdnBareUrl ||
+    /^(?:xn--)?[a-z0-9.-]+\.[a-z]{2,}(?::\d+)?(?:\/|$)/i.test(lower);
   const isAppDownload = /\.(apk|exe|dmg|msi|ipa)(\?|$)/i.test(lower);
 
   if (isPaymentUri) {
@@ -635,13 +851,31 @@ export function analyzeQr(input: QrInput, t: TranslationPack): CheckResult {
     details.push(...urlRes.details);
     riskPoints += urlRes.riskPoints;
     isOfficial = urlRes.isOfficial;
+    whereGoes = formatWhereGoesForUrl(urlRes.parsed, payload.slice(0, 90), urlRes, notes);
+
     if (lower.startsWith('http://')) {
       reasons.push({ code: 'qr_http_insecure' });
     }
-    if (urlRes.reasons.some((r) => r.code === 'url_shortener')) {
+    if (urlRes.isShortener) {
       reasons.push({ code: 'qr_shortener' });
     }
-    if (urlRes.reasons.some((r) => r.code === 'lookalike_domain' || r.code === 'suspicious_tld' || r.code === 'ip_address_host')) {
+    const localizedUrlAttacks = localizeUrlReasons(
+      urlRes.reasons.filter((r) => CORE_URL_ATTACK_CODES.has(r.code) && r.code !== 'url_shortener'),
+      notes
+    );
+    if (localizedUrlAttacks.length > 0) {
+      reasons.push(...localizedUrlAttacks);
+    }
+    if (
+      urlRes.reasons.some(
+        (r) =>
+          r.code === 'lookalike_domain' ||
+          r.code === 'suspicious_tld' ||
+          r.code === 'ip_address_host' ||
+          r.code === 'punycode_idn' ||
+          r.code === 'embedded_credentials'
+      )
+    ) {
       reasons.push({ code: 'qr_suspicious_domain' });
     }
     if (urlRes.isOfficial) {
@@ -675,7 +909,7 @@ export function analyzeQr(input: QrInput, t: TranslationPack): CheckResult {
     factors: {
       whoSent: context || t.factorText.unknownSender,
       whatAsked: isPaymentUri ? 'Direct payment authorization' : isAppDownload ? 'Direct app installation' : isUrl ? 'Open website link' : 'Display text',
-      whereGoes: payload.slice(0, 90),
+      whereGoes,
       likelyRisk: getRiskFactorText(verdict, t),
     },
     reasonKeys: reasons,
