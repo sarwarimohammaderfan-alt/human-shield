@@ -1,6 +1,7 @@
-import { useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from 'react';
 import { FileUp, Info, Loader2, QrCode, RotateCcw, ShieldCheck } from 'lucide-react';
 import type { CheckResult, CheckType, LanguageCode, PaymentInput } from '../types';
+import type { SharedTargetPayload } from '../utils/shareTarget';
 import type { TranslationPack } from '../i18n/types';
 import { ACTION_COPY } from '../i18n/actions';
 import { ONLINE_COPY } from '../i18n/online';
@@ -25,6 +26,7 @@ interface CheckerWorkspaceProps {
   t: TranslationPack;
   language: LanguageCode;
   activeType: CheckType;
+  sharedPayload?: SharedTargetPayload | null;
   onResult: (result: CheckResult) => void;
   onClearResult: () => void;
 }
@@ -33,11 +35,13 @@ export function CheckerWorkspace({
   t,
   language,
   activeType,
+  sharedPayload,
   onResult,
   onClearResult,
 }: CheckerWorkspaceProps) {
   const actions = ACTION_COPY[language];
   const onlineCopy = ONLINE_COPY[language];
+  const lastSharedIdRef = useRef<string | null>(null);
   const [useOnlineCheck, setUseOnlineCheck] = useState(false);
   const [isCheckingOnline, setIsCheckingOnline] = useState(false);
   // Link state
@@ -80,6 +84,18 @@ export function CheckerWorkspace({
   const [isHashing, setIsHashing] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!sharedPayload || lastSharedIdRef.current === sharedPayload.id) return;
+    lastSharedIdRef.current = sharedPayload.id;
+    if (sharedPayload.type === 'link') {
+      setLinkUrl(sharedPayload.url);
+      setLinkSender(sharedPayload.claimedSender);
+    } else {
+      setMsgSender(sharedPayload.sender);
+      setMsgText(sharedPayload.text);
+    }
+  }, [sharedPayload]);
 
   const handleReset = () => {
     setLinkUrl('');

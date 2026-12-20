@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "HUMAN SHIELD",
+  "version": "1.0.0",
+  "description": "Pre-action digital safety checker for links and messages. Explains risk signals before you act and cannot guarantee 100% security.",
+  "permissions": [
+    "contextMenus",
+    "activeTab"
+  ],
+  "host_permissions": [
+    "https://human-shield.sarwarimohammaderfan.workers.dev/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Check with HUMAN SHIELD",
+    "default_popup": "popup.html"
+  }
+}

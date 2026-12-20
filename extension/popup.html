@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>HUMAN SHIELD</title>
+    <style>
+      :root {
+        color-scheme: light;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        width: 360px;
+        margin: 0;
+        padding: 14px;
+        background: #f8fafc;
+        color: #0f172a;
+      }
+      .header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding-bottom: 10px;
+        border-bottom: 1px solid #e2e8f0;
+      }
+      .brand {
+        font-size: 14px;
+        font-weight: 700;
+        letter-spacing: -0.01em;
+        color: #0f172a;
+      }
+      .subtitle {
+        font-size: 11px;
+        color: #64748b;
+      }
+      .card {
+        margin-top: 12px;
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 10px;
+        padding: 12px;
+      }
+      label {
+        display: block;
+        font-size: 12px;
+        font-weight: 600;
+        color: #334155;
+        margin-bottom: 6px;
+      }
+      textarea {
+        width: 100%;
+        min-height: 76px;
+        resize: vertical;
+        padding: 8px 10px;
+        border: 1px solid #cbd5e1;
+        border-radius: 8px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 12px;
+        line-height: 1.4;
+        color: #0f172a;
+        background: #ffffff;
+      }
+      textarea:focus {
+        outline: 2px solid rgba(29, 78, 216, 0.25);
+        border-color: #1d4ed8;
+      }
+      .privacy-note {
+        margin: 7px 0 0;
+        font-size: 11px;
+        line-height: 1.4;
+        color: #64748b;
+      }
+      .actions {
+        display: flex;
+        gap: 8px;
+        margin-top: 10px;
+      }
+      button {
+        flex: 1;
+        min-height: 36px;
+        padding: 7px 10px;
+        border-radius: 8px;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+        border: 1px solid transparent;
+      }
+      button:disabled {
+        opacity: 0.6;
+        cursor: not-allowed;
+      }
+      .btn-primary {
+        background: #1d4ed8;
+        color: #ffffff;
+      }
+      .btn-primary:hover:not(:disabled) {
+        background: #1e40af;
+      }
+      .btn-secondary {
+        background: #ffffff;
+        color: #1e293b;
+        border-color: #cbd5e1;
+      }
+      .btn-secondary:hover:not(:disabled) {
+        background: #f1f5f9;
+      }
+      .result {
+        margin-top: 12px;
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 10px;
+        padding: 10px 12px;
+        font-size: 12px;
+        line-height: 1.45;
+      }
+      .result.hidden {
+        display: none;
+      }
+      .result-title {
+        font-size: 12px;
+        font-weight: 700;
+        color: #0f172a;
+        margin: 0 0 6px;
+      }
+      .result-warn {
+        margin: 4px 0;
+        padding: 6px 8px;
+        border-radius: 6px;
+        background: #fffbeb;
+        border: 1px solid #fde68a;
+        color: #92400e;
+        font-size: 11px;
+      }
+      .result-row {
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 3px 0;
+        border-bottom: 1px solid #f1f5f9;
+        font-size: 11px;
+      }
+      .result-row:last-child {
+        border-bottom: none;
+      }
+      .result-key {
+        color: #64748b;
+        flex-shrink: 0;
+      }
+      .result-val {
+        color: #0f172a;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        text-align: right;
+        word-break: break-all;
+      }
+      .disclaimer {
+        margin: 12px 0 0;
+        font-size: 11px;
+        line-height: 1.4;
+        color: #475569;
+      }
+    </style>
+  </head>
+  <body>
+    <header class="header">
+      <div>
+        <div class="brand">HUMAN SHIELD</div>
+        <div class="subtitle">Pre-action safety checker</div>
+      </div>
+    </header>
+
+    <main class="card">
+      <label for="hs-input">Active tab URL or pasted link / message</label>
+      <textarea
+        id="hs-input"
+        spellcheck="false"
+        placeholder="Paste a link or suspicious message..."
+      ></textarea>
+      <p class="privacy-note">
+        Quick online check sends only the public domain name (never files).
+      </p>
+      <div class="actions">
+        <button id="hs-quick-btn" type="button" class="btn-primary">
+          Quick Check
+        </button>
+        <button id="hs-full-btn" type="button" class="btn-secondary">
+          Full 4-Factor Check
+        </button>
+      </div>
+    </main>
+
+    <section id="hs-result" class="result hidden" aria-live="polite"></section>
+
+    <p class="disclaimer">
+      Automated checks explain risk signals before you act and cannot guarantee 100% security.
+    </p>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

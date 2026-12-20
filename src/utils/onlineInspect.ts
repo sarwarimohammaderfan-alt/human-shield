@@ -1,5 +1,6 @@
 import type { CheckResult, OnlineCheckIntel, RecommendationKey, VerdictStatus } from '../types';
 import type { TranslationPack } from '../i18n/types';
+import { computeWeightedVerdict, makeSignal } from './domainSignals';
 
 const ONLINE_TIMEOUT_MS = 4500;
 
@@ -125,11 +126,13 @@ export async function inspectDomainOnline(
     const data = (await response.json()) as {
       ok?: boolean;
       domain?: string;
+      apexDomain?: string;
       checkedAt?: string;
       cached?: boolean;
       rdap?: OnlineCheckIntel['rdap'];
       dns?: OnlineCheckIntel['dns'];
       riskSignals?: string[];
+      unavailableChecks?: string[];
       privacyNote?: string;
       disclaimer?: string;
     };
@@ -140,11 +143,13 @@ export async function inspectDomainOnline(
 
     return {
       domain: data.domain,
+      apexDomain: typeof data.apexDomain === 'string' ? data.apexDomain : undefined,
       checkedAt: data.checkedAt ?? new Date().toISOString(),
       cached: Boolean(data.cached),
       rdap: data.rdap,
       dns: data.dns,
       riskSignals: Array.isArray(data.riskSignals) ? data.riskSignals : [],
+      unavailableChecks: Array.isArray(data.unavailableChecks) ? data.unavailableChecks : [],
       privacyNote: data.privacyNote,
       disclaimer: data.disclaimer,
     };
@@ -154,13 +159,6 @@ export async function inspectDomainOnline(
     window.clearTimeout(timer);
   }
 }
-
-const VERDICT_RANK: Record<VerdictStatus, number> = {
-  verified: 0,
-  not_yet_verified: 1,
-  suspicious: 2,
-  dangerous: 3,
-};
 
 function verdictToRec(verdict: VerdictStatus): RecommendationKey {
   switch (verdict) {
@@ -193,20 +191,51 @@ export function mergeOnlineIntelIntoResult(
   intel: OnlineCheckIntel,
   t: TranslationPack
 ): CheckResult {
-  let nextVerdict: VerdictStatus = local.verdict;
+  const baseSignals = [...(local.scoreBreakdown?.signals ?? [])];
+  const baseUnavailable = (local.scoreBreakdown?.unavailableChecks ?? []).filter(
+    (item) => item !== 'online_rdap_dns'
+  );
+  const unavailableChecks = Array.from(
+    new Set([...baseUnavailable, ...(intel.unavailableChecks ?? [])])
+  );
 
-  if (intel.rdap.isNewlyRegistered || intel.dns.privateIpDetected) {
-    if (VERDICT_RANK[nextVerdict] < VERDICT_RANK.suspicious) {
-      nextVerdict = 'suspicious';
-    }
-  } else if (
-    intel.dns.available &&
-    intel.dns.a.length === 0 &&
-    intel.dns.aaaa.length === 0 &&
-    nextVerdict === 'verified'
-  ) {
-    nextVerdict = 'not_yet_verified';
+  if (intel.rdap.isNewlyRegistered) {
+    baseSignals.push(
+      makeSignal(
+        'rdap_new_domain',
+        'moderate',
+        34,
+        'Domain registered under 30 days ago',
+        intel.rdap.ageDays !== undefined ? `${intel.rdap.ageDays}d` : undefined
+      )
+    );
   }
+
+  if (intel.dns.privateIpDetected) {
+    baseSignals.push(
+      makeSignal('dns_private_ip', 'strong', 45, 'DNS resolves to private or loopback IP')
+    );
+  }
+
+  if (intel.dns.available && intel.dns.a.length === 0 && intel.dns.aaaa.length === 0) {
+    baseSignals.push(
+      makeSignal('dns_no_address_records', 'weak', 15, 'No A/AAAA address records found')
+    );
+  }
+
+  // Weak email-authentication signals only — never produce Dangerous alone
+  if (intel.dns.spf?.available && !intel.dns.spf.present) {
+    baseSignals.push(makeSignal('spf_missing', 'weak', 10, 'Missing SPF (v=spf1) TXT record'));
+  }
+  if (intel.dns.dmarc?.available && !intel.dns.dmarc.present) {
+    baseSignals.push(makeSignal('dmarc_missing', 'weak', 10, 'Missing DMARC (v=DMARC1) TXT record'));
+  } else if (intel.dns.dmarc?.available && intel.dns.dmarc.policy === 'none') {
+    baseSignals.push(makeSignal('dmarc_policy_none', 'weak', 8, 'DMARC policy is p=none'));
+  }
+
+  const isOfficialBase = local.verdict === 'verified';
+  const mergedBreakdown = computeWeightedVerdict(baseSignals, isOfficialBase, unavailableChecks);
+  const nextVerdict: VerdictStatus = mergedBreakdown.verdict;
 
   return {
     ...local,
@@ -216,6 +245,8 @@ export function mergeOnlineIntelIntoResult(
       likelyRisk: verdictToRiskText(nextVerdict, t),
     },
     recommendationKey: verdictToRec(nextVerdict),
+    registrableDomain: intel.apexDomain ?? local.registrableDomain,
+    scoreBreakdown: mergedBreakdown,
     onlineIntel: intel,
     onlineFallback: false,
   };

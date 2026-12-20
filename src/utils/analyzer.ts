@@ -2,127 +2,40 @@ import type {
   CallerInput,
   CheckResult,
   FileInput,
+  LanguageCode,
   LinkInput,
   MessageInput,
   PaymentInput,
   QrInput,
   ReasonEntry,
   RecommendationKey,
+  TriggeredSignal,
   VerdictStatus,
 } from '../types';
-import type { LanguageCode } from '../types';
 import type { TranslationPack } from '../i18n/types';
 import { URL_SIGNAL_NOTES } from '../i18n/urlNotes';
-
-const KNOWN_OFFICIAL_DOMAINS = [
-  'gov',
-  'gov.uk',
-  'usa.gov',
-  'irs.gov',
-  'paypal.com',
-  'apple.com',
-  'microsoft.com',
-  'google.com',
-  'amazon.com',
-  'github.com',
-  'wikipedia.org',
-  'stripe.com',
-  'who.int',
-  'un.org',
-  'bbc.com',
-  'bankofamerica.com',
-  'chase.com',
-  'hsbc.com',
-  'dhl.com',
-  'fedex.com',
-  'ups.com',
-];
+import {
+  computeWeightedVerdict,
+  detectBrandDomainMismatch,
+  detectMixedScriptOrHomograph,
+  extractRegistrableDomain,
+  isOfficialRegistrableDomain,
+  makeSignal,
+} from './domainSignals';
 
 const URL_SHORTENERS = new Set([
-  'bit.ly',
-  'bit.do',
-  'tinyurl.com',
-  't.co',
-  't.ly',
-  'goo.gl',
-  'ow.ly',
-  'is.gd',
-  'v.gd',
-  'buff.ly',
-  'cutt.ly',
-  'rb.gy',
-  'shorturl.at',
-  'short.io',
-  'tiny.cc',
-  'rebrand.ly',
-  'bl.ink',
-  'lnkd.in',
-  'youtu.be',
-  'amzn.to',
-  'fb.me',
-  's.id',
-  'soo.gd',
-  'cli.gs',
-  'qr.ae',
-  'trib.al',
-  'dub.sh',
-  'shorte.st',
-  'adf.ly',
-  'linktr.ee',
-  'x.co',
+  'bit.ly', 'bit.do', 'tinyurl.com', 't.co', 't.ly', 'goo.gl', 'ow.ly',
+  'is.gd', 'v.gd', 'buff.ly', 'cutt.ly', 'rb.gy', 'shorturl.at', 'short.io',
+  'tiny.cc', 'rebrand.ly', 'bl.ink', 'lnkd.in', 'youtu.be', 'amzn.to',
+  'fb.me', 's.id', 'soo.gd', 'cli.gs', 'qr.ae', 'trib.al', 'dub.sh',
+  'shorte.st', 'adf.ly', 'linktr.ee', 'x.co',
 ]);
 
 const SUSPICIOUS_TLDS = new Set([
-  'xyz',
-  'top',
-  'zip',
-  'mov',
-  'click',
-  'link',
-  'gq',
-  'tk',
-  'ml',
-  'cf',
-  'ga',
-  'icu',
-  'cam',
-  'cfd',
-  'sbs',
-  'rest',
-  'monster',
-  'support',
-  'buzz',
-  'quest',
-  'work',
-  'loan',
+  'xyz', 'top', 'zip', 'mov', 'click', 'link', 'gq', 'tk', 'ml', 'cf', 'ga',
+  'icu', 'cam', 'cfd', 'sbs', 'rest', 'monster', 'support', 'buzz', 'quest',
+  'work', 'loan',
 ]);
-
-const BRAND_KEYWORDS = [
-  'paypal',
-  'apple',
-  'microsoft',
-  'google',
-  'amazon',
-  'netflix',
-  'chase',
-  'hsbc',
-  'citibank',
-  'barclays',
-  'wellsfargo',
-  'dhl',
-  'fedex',
-  'ups',
-  'whatsapp',
-  'telegram',
-  'instagram',
-  'facebook',
-  'binance',
-  'coinbase',
-  'bank',
-  'tax',
-  'irs',
-  'hmrc',
-];
 
 const HIGH_RISK_FILE_EXTS = new Set([
   'exe', 'scr', 'bat', 'cmd', 'msi', 'ps1', 'vbs', 'js', 'jse', 'wsf',
@@ -133,8 +46,17 @@ const MACRO_FILE_EXTS = new Set(['docm', 'xlsm', 'pptm', 'dotm', 'xltm', 'potm',
 const ARCHIVE_FILE_EXTS = new Set(['zip', 'rar', '7z', 'tar', 'gz', 'iso', 'img', 'cab']);
 const SAFE_DOC_EXTS = new Set([
   'pdf', 'txt', 'csv', 'jpg', 'jpeg', 'png', 'webp', 'gif', 'svg', 'mp3', 'mp4',
-  'wav', 'docx', 'xlsx', 'pptx', 'odt', 'rtf', 'json', 'md',
+  'wav', 'docx', 'xlsx', 'pptx', 'odt', 'rtf', 'json', 'md', 'doc', 'xls', 'ppt',
 ]);
+
+// Reusable multilingual social-engineering patterns
+const OTP_REGEX = /\b(otp|one-time|verification code|security code|6-digit|pin code|2fa code|passcode|mfa code|کد تایید|کد یکبار|رمز التحقق|کوڈ|验证码|認証コード|인증번호|कोड)\b/i;
+const SEED_PHRASE_REGEX = /\b(seed phrase|recovery phrase|mnemonic|12-word|24-word|private key|secret phrase|عبارت بازیابی|عبارة الاسترداد|ریکوری فریز|助记词|シードフレーズ|시드 구문|सीड वाक्यांश)\b/i;
+const URGENCY_REGEX = /\b(urgent|immediately|within 24|24 hours|final notice|act now|suspended|locked|frozen|expires today|last chance|legal action|arrest|warrant|minutes|secret|do not tell|confidential|فوری|مسدود|تهدید|عاجل|فورا|acil|sofort|dringend|urgente|срочно|立即|至急|긴급|तुरंत)\b/i;
+const MONEY_REGEX = /\b(transfer|wire|payment|fee|customs fee|tax due|refund|invoice|overdue|deposit|bank account|iban|پرداخت|حواله|تحويل|ادائیگی|ödeme|überweisung|virement|pago|платёж|转账|振込|송금|भुगतान)\b/i;
+const CREDS_REGEX = /\b(password|login|sign in|card number|cvv|ssn|passport|verify your account|update billing|reset your password|remote access|anydesk|teamviewer|رمز عبور|كلمة المرور|پاس ورڈ|şifre|passwort|mot de passe|contraseña|пароль|密码|パスワード|비밀번호|पासवर्ड)\b/i;
+const IRREVERSIBLE_PAY_REGEX = /\b(gift card|itunes card|steam card|google play card|bitcoin|btc|usdt|crypto|western union|moneygram|wire transfer|گیفت کارت|بطاقة هدايا|گفٹ کارڈ|hediye|geschenkkarte|carte cadeau|tarjeta regalo|крипт|礼品卡|ギフトカード|기프트카드|गिफ्ट कार्ड)\b/i;
+const PRIZE_THREAT_REGEX = /\b(congratulations|you won|winner|lottery|prize|arrest|warrant|court summons|police|tax penalty|جایزه|فزت|انعام|gewonnen|gagné|ganaste|выиграли|中奖|当選|당첨|इनाम)\b/i;
 
 function makeId(): string {
   return `hs_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
@@ -181,31 +103,20 @@ function normalizeUrl(raw: string): URL | null {
 
 function detectRawIpKind(host: string): 'IPv4' | 'IPv6' | 'Numeric IP' | null {
   const clean = host.replace(/^\[|\]$/g, '');
-
-  // Standard dotted IPv4 (0-255 octets)
   const ipv4Match = clean.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
   if (ipv4Match) {
     const octets = ipv4Match.slice(1).map((n) => Number(n));
-    if (octets.every((n) => n >= 0 && n <= 255)) {
-      return 'IPv4';
-    }
+    if (octets.every((n) => n >= 0 && n <= 255)) return 'IPv4';
   }
-
-  // Hex or octal obfuscated IPv4 (e.g. 0x7f.0.0.1 or 0177.0.0.1)
   if (/^(0x[0-9a-f]+|0[0-7]*|\d+)(\.(0x[0-9a-f]+|0[0-7]*|\d+)){1,3}$/i.test(clean) && !/^[a-z]/i.test(clean)) {
     return 'IPv4';
   }
-
-  // Single integer decimal or hex IP (e.g. http://2130706433 or http://0x7f000001)
   if (/^\d{8,10}$/.test(clean) || /^0x[0-9a-f]{7,8}$/i.test(clean)) {
     return 'Numeric IP';
   }
-
-  // IPv6 (compressed, full, or IPv4-mapped like ::ffff:192.0.2.1)
   if (clean.includes(':') && /^[0-9a-fA-F:.]+$/.test(clean)) {
     return 'IPv6';
   }
-
   return null;
 }
 
@@ -228,45 +139,13 @@ function detectUserinfoTrick(rawUrl: string, parsed: URL): { decoyPrefix: string
     const decoy = parsed.password ? `${parsed.username}:${parsed.password}` : parsed.username;
     return { decoyPrefix: decoy || authority.slice(0, Math.max(0, rawAtIndex)) };
   }
-
   if (rawAtIndex !== -1) {
     return { decoyPrefix: authority.slice(0, rawAtIndex) };
   }
-
   if (encodedAtIndex !== -1) {
     return { decoyPrefix: authority.slice(0, encodedAtIndex) };
   }
-
   return null;
-}
-
-function detectPunycodeOrHomograph(rawAuthority: string, host: string): string | null {
-  const rawHost = rawAuthority.includes('@')
-    ? rawAuthority.slice(rawAuthority.lastIndexOf('@') + 1).split(':')[0] ?? ''
-    : rawAuthority.split(':')[0] ?? '';
-
-  const labels = host.split('.');
-  const punyLabel = labels.find((label) => label.startsWith('xn--') || label.includes('xn--'));
-  if (punyLabel) {
-    return punyLabel;
-  }
-
-  // Raw input contains non-ASCII Unicode letters/scripts that browsers convert to punycode
-  if (/[^\x00-\x7f]/.test(rawHost)) {
-    return rawHost;
-  }
-
-  return null;
-}
-
-function isOfficialDomain(host: string): boolean {
-  const lower = host.toLowerCase().replace(/^www\./, '');
-  return KNOWN_OFFICIAL_DOMAINS.some((official) => {
-    if (official === 'gov') {
-      return lower.endsWith('.gov') || lower.includes('.gov.');
-    }
-    return lower === official || lower.endsWith(`.${official}`);
-  });
 }
 
 function getTld(host: string): string {
@@ -274,38 +153,22 @@ function getTld(host: string): string {
   return parts.length > 1 ? parts[parts.length - 1] ?? '' : '';
 }
 
-function looksLikeBrandSpoof(host: string): boolean {
-  const lower = host.toLowerCase();
-  if (isOfficialDomain(lower)) return false;
-  return BRAND_KEYWORDS.some((kw) => {
-    if (!lower.includes(kw)) return false;
-    return (
-      lower.includes(`${kw}-`) ||
-      lower.includes(`-${kw}`) ||
-      lower.includes(`${kw}verify`) ||
-      lower.includes(`${kw}login`) ||
-      lower.includes(`${kw}secure`) ||
-      lower.includes(`${kw}support`) ||
-      lower.includes(`${kw}update`) ||
-      lower.includes(`alert-${kw}`) ||
-      /\d/.test(lower.replace(/\.\w+$/, ''))
-    );
-  });
-}
-
-function inspectUrlSignals(rawUrl: string): {
+interface UrlInspectionOutput {
   parsed: URL | null;
-  riskPoints: number;
+  registrableDomain: string;
   isOfficial: boolean;
   isShortener: boolean;
   userinfoDecoy: string | null;
   rawIpKind: 'IPv4' | 'IPv6' | 'Numeric IP' | null;
+  signals: TriggeredSignal[];
   reasons: ReasonEntry[];
   details: { label: string; value: string }[];
-} {
+}
+
+function inspectUrlSignals(rawUrl: string, claimedSender?: string): UrlInspectionOutput {
+  const signals: TriggeredSignal[] = [];
   const reasons: ReasonEntry[] = [];
   const details: { label: string; value: string }[] = [];
-  let riskPoints = 0;
 
   const trimmed = rawUrl.trim();
   const hasExplicitScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed);
@@ -315,11 +178,12 @@ function inspectUrlSignals(rawUrl: string): {
   if (!parsed || (!parsed.hostname.includes('.') && !isIpHost(parsed.hostname))) {
     return {
       parsed: null,
-      riskPoints: 30,
+      registrableDomain: '',
       isOfficial: false,
       isShortener: false,
       userinfoDecoy: null,
       rawIpKind: null,
+      signals: [makeSignal('url_invalid', 'weak', 20, 'Invalid or incomplete URL')],
       reasons: [{ code: 'url_invalid' }],
       details: [{ label: 'Input', value: trimmed.slice(0, 80) }],
     };
@@ -328,49 +192,74 @@ function inspectUrlSignals(rawUrl: string): {
   const host = parsed.hostname.toLowerCase();
   const protocol = parsed.protocol;
   const rawIpKind = detectRawIpKind(host);
+  const registrableDomain = rawIpKind ? host : extractRegistrableDomain(host);
   const tld = rawIpKind ? '' : getTld(host);
   const userinfo = detectUserinfoTrick(trimmed, parsed);
-  const homographToken = detectPunycodeOrHomograph(authority, host);
-  const isShortener = !rawIpKind && URL_SHORTENERS.has(host.replace(/^www\./, ''));
-  const official = !userinfo && !rawIpKind && !homographToken && !isShortener && isOfficialDomain(host);
+  const homograph = detectMixedScriptOrHomograph(authority, host);
+  const isShortener = !rawIpKind && URL_SHORTENERS.has(registrableDomain);
+  const brandMismatch = !rawIpKind ? detectBrandDomainMismatch(host, claimedSender) : null;
+  const official =
+    !userinfo &&
+    !rawIpKind &&
+    !homograph &&
+    !isShortener &&
+    !brandMismatch &&
+    isOfficialRegistrableDomain(host);
 
-  details.push({ label: 'Protocol', value: hasExplicitScheme ? protocol.replace(':', '').toUpperCase() : 'Default HTTPS (assumed)' });
+  details.push({
+    label: 'Protocol',
+    value: hasExplicitScheme ? protocol.replace(':', '').toUpperCase() : 'Default HTTPS (assumed)',
+  });
   details.push({ label: 'Host', value: host });
+  if (registrableDomain && !rawIpKind) {
+    details.push({ label: 'Registrable domain', value: registrableDomain });
+  }
   if (rawIpKind) details.push({ label: 'Host type', value: rawIpKind });
   if (userinfo) details.push({ label: 'Decoy before @', value: userinfo.decoyPrefix.slice(0, 48) });
-  if (homographToken) details.push({ label: 'IDN / Punycode', value: homographToken.slice(0, 48) });
+  if (homograph) {
+    details.push({
+      label: homograph.kind === 'mixed_script' ? 'Mixed scripts' : 'IDN / Punycode',
+      value: `${homograph.scripts.join(' + ')} (${homograph.token.slice(0, 36)})`,
+    });
+  }
+  if (brandMismatch) details.push({ label: 'Brand mismatch', value: brandMismatch.detail });
   if (tld) details.push({ label: 'TLD', value: `.${tld}` });
   if (parsed.pathname && parsed.pathname !== '/') {
     details.push({ label: 'Path', value: parsed.pathname.slice(0, 64) });
   }
 
-  // Protocol check
+  // 0. Protocol encryption
   if (hasExplicitScheme && protocol === 'http:') {
     reasons.push({ code: 'http_insecure' });
-    riskPoints += 35;
+    signals.push(makeSignal('http_insecure', 'weak', 28, 'Unencrypted HTTP link'));
   } else {
     reasons.push({ code: 'https_present' });
   }
 
-  // 1. Punycode / IDN homograph detection (xn-- or non-ASCII hostname)
-  if (homographToken) {
-    reasons.push({ code: 'punycode_idn', detail: homographToken });
-    riskPoints += 50;
+  // 1. Punycode / mixed-script homographs (Latin + Cyrillic / Greek)
+  if (homograph) {
+    if (homograph.kind === 'mixed_script') {
+      const detail = `${homograph.scripts.join(' + ')}: ${homograph.token}`;
+      reasons.push({ code: 'punycode_idn', detail });
+      signals.push(makeSignal('mixed_script_homograph', 'critical', 62, 'Mixed-script homograph domain', detail));
+    } else {
+      reasons.push({ code: 'punycode_idn', detail: homograph.token });
+      signals.push(makeSignal('punycode_idn', 'strong', 50, 'Punycode / IDN domain', homograph.token));
+    }
   }
 
-  // 2. Raw IPv4 / IPv6 / numeric IP hostname
+  // 2. Raw IPv4 / IPv6 / numeric IP hostnames
   if (rawIpKind) {
-    reasons.push({ code: 'ip_address_host', detail: `${rawIpKind}: ${host}` });
-    riskPoints += 55;
+    const detail = `${rawIpKind}: ${host}`;
+    reasons.push({ code: 'ip_address_host', detail });
+    signals.push(makeSignal('raw_ip_host', 'strong', 48, 'Direct IP address host', detail));
   }
 
-  // 3. Userinfo @ trick strictly inside the authority section (no false positive on paths like youtube.com/@user)
+  // 3. Userinfo @ deception strictly inside the authority section
   if (userinfo) {
-    reasons.push({
-      code: 'embedded_credentials',
-      detail: `${userinfo.decoyPrefix.slice(0, 28)} → ${host}`,
-    });
-    riskPoints += 65;
+    const detail = `${userinfo.decoyPrefix.slice(0, 28)} → ${host}`;
+    reasons.push({ code: 'embedded_credentials', detail });
+    signals.push(makeSignal('userinfo_at', 'critical', 62, 'Userinfo @ destination trick', detail));
   }
 
   // 4. Excessive subdomain depth (4+ labels on non-IP hosts)
@@ -381,56 +270,74 @@ function inspectUrlSignals(rawUrl: string): {
       if (!isSimpleOfficial) {
         details.push({ label: 'Domain depth', value: `${labels.length} labels` });
         reasons.push({ code: 'excessive_subdomains', detail: `${labels.length} labels` });
-        riskPoints += labels.length >= 5 ? 35 : 20;
+        signals.push(
+          makeSignal(
+            'excessive_subdomains',
+            'weak',
+            labels.length >= 5 ? 30 : 20,
+            'Excessive subdomain depth',
+            `${labels.length} labels`
+          )
+        );
       }
     }
   }
 
-  // 5. Common URL shorteners (hidden destination marked unverified)
+  // 5. URL shorteners (hidden destination — moderate single signal, never Dangerous alone)
   if (isShortener) {
-    reasons.push({ code: 'url_shortener', detail: host });
-    riskPoints += 40;
+    reasons.push({ code: 'url_shortener', detail: registrableDomain });
+    signals.push(makeSignal('url_shortener', 'moderate', 32, 'URL shortener hides destination', registrableDomain));
   }
 
+  // 6. Suspicious TLD
   if (tld && SUSPICIOUS_TLDS.has(tld)) {
     reasons.push({ code: 'suspicious_tld', detail: `.${tld}` });
-    riskPoints += 35;
+    signals.push(makeSignal('suspicious_tld', 'moderate', 28, 'High-abuse TLD', `.${tld}`));
   }
 
-  if (!rawIpKind && looksLikeBrandSpoof(host)) {
-    reasons.push({ code: 'lookalike_domain', detail: host });
-    riskPoints += 55;
+  // 7. Brand-to-domain mismatch (subdomain spoof, lookalike, or claimed sender mismatch)
+  if (brandMismatch) {
+    reasons.push({ code: 'lookalike_domain', detail: brandMismatch.detail });
+    signals.push(
+      makeSignal(
+        'brand_mismatch',
+        'strong',
+        50,
+        brandMismatch.kind === 'sender_mismatch'
+          ? 'Claimed sender does not match registrable domain'
+          : 'Brand name spoofed in non-official domain',
+        brandMismatch.detail
+      )
+    );
   }
 
+  // 8. Suspicious path / query keywords
   const pathAndQuery = `${parsed.pathname}${parsed.search}`.toLowerCase();
-  if (/(verify|login|signin|password|wallet|suspend|unlock|confirm-card|otp|refund-claim|urgent)/.test(pathAndQuery) && !official) {
+  if (
+    /(verify|login|signin|password|wallet|seed|suspend|unlock|confirm-card|otp|refund-claim|urgent)/.test(pathAndQuery) &&
+    !official
+  ) {
     reasons.push({ code: 'suspicious_path_keywords' });
-    riskPoints += 25;
+    signals.push(makeSignal('suspicious_path', 'moderate', 22, 'Sensitive action keywords in link path'));
   }
 
-  if (official && riskPoints < 30) {
-    reasons.push({ code: 'known_official_domain', detail: host });
-  } else if (!official && !isShortener && riskPoints < 30) {
-    reasons.push({ code: 'unverified_domain', detail: host });
+  if (official && signals.length === 0) {
+    reasons.push({ code: 'known_official_domain', detail: registrableDomain });
+  } else if (!official && !isShortener && signals.length === 0) {
+    reasons.push({ code: 'unverified_domain', detail: registrableDomain });
   }
 
   return {
     parsed,
-    riskPoints,
+    registrableDomain,
     isOfficial: official,
     isShortener,
     userinfoDecoy: userinfo ? userinfo.decoyPrefix : null,
     rawIpKind,
+    signals,
     reasons,
     details,
   };
-}
-
-function scoreToVerdict(points: number, isOfficial: boolean, isClearSafe: boolean): VerdictStatus {
-  if (points >= 65) return 'dangerous';
-  if (points >= 30) return 'suspicious';
-  if (isOfficial || isClearSafe) return 'verified';
-  return 'not_yet_verified';
 }
 
 export async function computeSha256Hex(file: File): Promise<string> {
@@ -448,6 +355,7 @@ const CORE_URL_ATTACK_CODES = new Set<ReasonEntry['code']>([
   'embedded_credentials',
   'excessive_subdomains',
   'url_shortener',
+  'lookalike_domain',
 ]);
 
 function formatWhereGoesForUrl(
@@ -489,8 +397,13 @@ export function analyzeLink(
   t: TranslationPack,
   language: LanguageCode = 'en'
 ): CheckResult {
-  const urlAnalysis = inspectUrlSignals(input.url);
-  const verdict = scoreToVerdict(urlAnalysis.riskPoints, urlAnalysis.isOfficial, false);
+  const urlAnalysis = inspectUrlSignals(input.url, input.claimedSender);
+  const scoreBreakdown = computeWeightedVerdict(
+    urlAnalysis.signals,
+    urlAnalysis.isOfficial,
+    ['online_rdap_dns']
+  );
+  const verdict = scoreBreakdown.verdict;
   const sender = input.claimedSender?.trim();
   const notes = URL_SIGNAL_NOTES[language];
   const whereGoes = formatWhereGoesForUrl(urlAnalysis.parsed, input.url.trim(), urlAnalysis, notes);
@@ -511,6 +424,8 @@ export function analyzeLink(
     reasonKeys: localizeUrlReasons(urlAnalysis.reasons, notes),
     recommendationKey: getRecommendationKey(verdict),
     technicalDetails: urlAnalysis.details,
+    registrableDomain: urlAnalysis.registrableDomain || undefined,
+    scoreBreakdown,
   };
 }
 
@@ -524,57 +439,64 @@ export function analyzeMessage(
   const sender = input.sender.trim();
   const notes = URL_SIGNAL_NOTES[language];
   const reasons: ReasonEntry[] = [];
+  const signals: TriggeredSignal[] = [];
   const details: { label: string; value: string }[] = [];
-  let riskPoints = 0;
 
   if (sender) details.push({ label: 'Sender', value: sender });
   details.push({ label: 'Length', value: `${text.length} chars` });
 
-  const hasOtp = /\b(otp|one-time|verification code|security code|6-digit|pin code|2fa code|passcode|کد تایید|کد یکبار|رمز التحقق|کوڈ|验证码|認証コード|인증번호|कोड)\b/i.test(text);
-  const hasUrgency = /\b(urgent|immediately|within 24|24 hours|final notice|act now|suspended|locked|frozen|expires today|last chance|legal action|فوری|مسدود|عاجل|فورا|acil|sofort|dringend|urgente|срочно|立即|至急|긴급|तुरंत)\b/i.test(text);
-  const hasMoney = /\b(transfer|wire|payment|fee|customs fee|tax due|refund|invoice|overdue|deposit|bank account|iban|پرداخت|حواله|تحويل|ادائیگی|ödeme|überweisung|virement|pago|платёж|转账|振込|송금|भुगतान)\b/i.test(text);
-  const hasCreds = /\b(password|login|sign in|card number|cvv|ssn|passport|verify your account|update billing|reset your password|رمز عبور|كلمة المرور|پاس ورڈ|şifre|passwort|mot de passe|contraseña|пароль|密码|パスワード|비밀번호|पासवर्ड)\b/i.test(text);
-  const hasGiftCrypto = /\b(gift card|itunes card|steam card|google play card|bitcoin|btc|usdt|crypto|wallet|seed phrase|recovery phrase|گیفت کارت|بطاقة هدايا|گفٹ کارڈ|hediye|geschenkkarte|carte cadeau|tarjeta regalo|крипт|礼品卡|ギフトカード|기프트카드|गिफ्ट कार्ड)\b/i.test(text);
-  const hasPrizeThreat = /\b(congratulations|you won|winner|lottery|prize|arrest|warrant|court summons|police|tax penalty|جایزه|فزت|انعام|gewonnen|gagné|ganaste|выиграли|中奖|当選|당첨|इनाम)\b/i.test(text);
+  const hasOtp = OTP_REGEX.test(text);
+  const hasSeedPhrase = SEED_PHRASE_REGEX.test(text);
+  const hasUrgency = URGENCY_REGEX.test(text);
+  const hasMoney = MONEY_REGEX.test(text);
+  const hasCreds = CREDS_REGEX.test(text);
+  const hasGiftCrypto = IRREVERSIBLE_PAY_REGEX.test(text);
+  const hasPrizeThreat = PRIZE_THREAT_REGEX.test(text);
 
   const urlMatches =
     text.match(
       /https?:\/\/[^\s]+|www\.[^\s]+|\b(?:bit\.ly|bit\.do|tinyurl\.com|t\.co|t\.ly|goo\.gl|ow\.ly|is\.gd|v\.gd|buff\.ly|cutt\.ly|rb\.gy|shorturl\.at|short\.io|tiny\.cc|rebrand\.ly|dub\.sh|s\.id|x\.co)(?:\/[^\s]*)?|\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?(?:\/[^\s]*)?|\b(?:[a-z0-9-]+\.(?:com|net|org|gov|edu|io|co|bank|app|xyz|top|info|biz|uk|de|fr|ir|ru|cn|jp)|[a-z0-9._-]+:[a-z0-9._-]+)@[a-z0-9.-]+\.[a-z]{2,}(?:\/[^\s]*)?|\b[a-z0-9._-]+@[a-z0-9.-]+\.[a-z]{2,}\/[^\s]*|(?<![@a-z0-9.-])(?:xn--)?[a-z0-9-]+\.(?:xyz|top|click|link|tk|ml|gq|com|net|org|gov)(?:\/[^\s]*)?/gi
     ) ?? [];
 
+  if (hasSeedPhrase) {
+    reasons.push({ code: 'msg_gift_crypto', detail: 'seed phrase' });
+    signals.push(makeSignal('seed_phrase_request', 'critical', 65, 'Seed / recovery phrase request'));
+  }
   if (hasOtp) {
     reasons.push({ code: 'msg_otp_request' });
-    riskPoints += 40;
+    signals.push(makeSignal('otp_pin_request', 'strong', 42, 'OTP / PIN / verification code request'));
   }
   if (hasUrgency) {
     reasons.push({ code: 'msg_urgency' });
-    riskPoints += 25;
+    signals.push(makeSignal('urgency_pressure', 'moderate', 26, 'Urgency or deadline pressure'));
   }
   if (hasMoney) {
     reasons.push({ code: 'msg_money_transfer' });
-    riskPoints += 20;
+    signals.push(makeSignal('money_request', 'weak', 18, 'Payment or wire transfer request'));
   }
   if (hasCreds) {
     reasons.push({ code: 'msg_credential_request' });
-    riskPoints += 35;
+    signals.push(makeSignal('credential_request', 'strong', 38, 'Credential or sensitive data request'));
   }
   if (hasGiftCrypto) {
     reasons.push({ code: 'msg_gift_crypto' });
-    riskPoints += 50;
+    signals.push(makeSignal('irreversible_payment', 'strong', 48, 'Irreversible payment (gift card / crypto / wire)'));
   }
   if (hasPrizeThreat) {
     reasons.push({ code: 'msg_prize_threat' });
-    riskPoints += 35;
+    signals.push(makeSignal('prize_threat', 'moderate', 30, 'Threat or unexpected prize lure'));
   }
 
   let firstLinkTarget = '';
   let firstLinkWhereGoes = '';
+  let registrableDomain: string | undefined;
   let linkIsOfficial = false;
   if (urlMatches.length > 0 && urlMatches[0]) {
     firstLinkTarget = urlMatches[0];
     details.push({ label: 'Detected link', value: firstLinkTarget.slice(0, 72) });
     reasons.push({ code: 'msg_embedded_link', detail: firstLinkTarget.slice(0, 48) });
-    const linkCheck = inspectUrlSignals(firstLinkTarget);
+    const linkCheck = inspectUrlSignals(firstLinkTarget, sender || text);
+    registrableDomain = linkCheck.registrableDomain || undefined;
     firstLinkWhereGoes = formatWhereGoesForUrl(linkCheck.parsed, firstLinkTarget, linkCheck, notes);
     const urlAttackReasons = localizeUrlReasons(
       linkCheck.reasons.filter((r) => CORE_URL_ATTACK_CODES.has(r.code)),
@@ -583,18 +505,17 @@ export function analyzeMessage(
     if (urlAttackReasons.length > 0) {
       reasons.push(...urlAttackReasons);
     }
-    if (linkCheck.riskPoints >= 30) {
-      riskPoints += Math.min(55, linkCheck.riskPoints);
-    } else if (linkCheck.isOfficial) {
-      linkIsOfficial = true;
-    } else {
-      riskPoints += 10;
-    }
+    signals.push(...linkCheck.signals);
+    linkIsOfficial = linkCheck.isOfficial;
   }
 
-  if (sender && /@(gmail|yahoo|hotmail|outlook|proton)\./i.test(sender) && /\b(bank|irs|hmrc|tax|support|paypal|apple|microsoft|dhl|fedex)\b/i.test(`${sender} ${lower}`)) {
+  if (
+    sender &&
+    /@(gmail|yahoo|hotmail|outlook|proton)\./i.test(sender) &&
+    /\b(bank|irs|hmrc|tax|support|paypal|apple|microsoft|dhl|fedex)\b/i.test(`${sender} ${lower}`)
+  ) {
     reasons.push({ code: 'msg_sender_mismatch', detail: sender });
-    riskPoints += 35;
+    signals.push(makeSignal('sender_mismatch', 'strong', 38, 'Free webmail claiming official organization', sender));
   }
 
   if (text.length < 25) {
@@ -605,10 +526,12 @@ export function analyzeMessage(
     reasons.push({ code: 'msg_no_red_flags' });
   }
 
-  const isOfficialContext = linkIsOfficial && riskPoints < 30;
-  const verdict = scoreToVerdict(riskPoints, isOfficialContext, false);
+  const unavailableChecks = firstLinkTarget ? ['online_rdap_dns'] : [];
+  const scoreBreakdown = computeWeightedVerdict(signals, linkIsOfficial, unavailableChecks);
+  const verdict = scoreBreakdown.verdict;
 
   const requestedItems: string[] = [];
+  if (hasSeedPhrase) requestedItems.push('seed / recovery phrase');
   if (hasOtp) requestedItems.push('OTP / code');
   if (hasCreds) requestedItems.push('credentials / personal data');
   if (hasMoney || hasGiftCrypto) requestedItems.push('payment / transfer');
@@ -630,6 +553,8 @@ export function analyzeMessage(
     reasonKeys: reasons,
     recommendationKey: getRecommendationKey(verdict),
     technicalDetails: details,
+    registrableDomain,
+    scoreBreakdown,
   };
 }
 
@@ -638,8 +563,8 @@ export function analyzeCaller(input: CallerInput, t: TranslationPack): CheckResu
   const identity = input.claimedIdentity.trim();
   const req = input.requestSummary.trim();
   const reasons: ReasonEntry[] = [];
+  const signals: TriggeredSignal[] = [];
   const details: { label: string; value: string }[] = [];
-  let riskPoints = 0;
 
   if (num) details.push({ label: 'Number', value: num });
   if (identity) details.push({ label: 'Claimed identity', value: identity });
@@ -647,30 +572,40 @@ export function analyzeCaller(input: CallerInput, t: TranslationPack): CheckResu
   const digits = num.replace(/\D/g, '');
   if (digits.length > 0 && digits.length < 7) {
     reasons.push({ code: 'caller_short_number', detail: num });
-    riskPoints += 20;
+    signals.push(makeSignal('short_caller_number', 'weak', 20, 'Short or incomplete caller number', num));
   }
 
-  const text = `${identity} ${req}`.toLowerCase();
+  const combined = `${identity} ${req}`.toLowerCase();
+  const hasSeed = SEED_PHRASE_REGEX.test(combined);
   const asksSensitive =
     input.askedForCodeOrMoney ||
-    /(code|otp|pin|password|remote|anydesk|teamviewer|transfer|gift card|crypto|bank|wire|کد|پول|رمز|تحويل|کوڈ|验证码|コード|인증번호|कोड)/i.test(text);
-  const urgent =
-    input.hasUrgency ||
-    /(urgent|immediately|arrest|police|suspend|fine|warrant|now|minutes|فوری|تهدید|عاجل|acil|sofort|urgente|срочно|立即|至急|긴급|तुरंत)/i.test(text);
+    OTP_REGEX.test(combined) ||
+    CREDS_REGEX.test(combined) ||
+    IRREVERSIBLE_PAY_REGEX.test(combined) ||
+    MONEY_REGEX.test(combined) ||
+    hasSeed;
+  const urgent = input.hasUrgency || URGENCY_REGEX.test(combined);
 
-  if (asksSensitive) {
+  if (hasSeed) {
+    reasons.push({ code: 'caller_code_or_money', detail: 'seed phrase' });
+    signals.push(makeSignal('seed_phrase_request', 'critical', 65, 'Caller asked for seed/recovery phrase'));
+  } else if (asksSensitive) {
     reasons.push({ code: 'caller_code_or_money' });
-    riskPoints += 55;
+    signals.push(makeSignal('caller_code_or_money', 'strong', 50, 'Caller asked for security code, access, or payment'));
   }
+
   if (urgent) {
     reasons.push({ code: 'caller_urgency' });
-    riskPoints += 30;
+    signals.push(makeSignal('urgency_pressure', 'moderate', 28, 'High-pressure urgency or threat'));
   }
 
-  if (identity && /(bank|police|tax|irs|hmrc|government|court|microsoft|apple|support|customs|بانک|پلیس|مالیات|البنك|الشرطة|بینک|پولیس|銀行|警察|은행|पुलिस)/i.test(identity)) {
+  if (
+    identity &&
+    /(bank|police|tax|irs|hmrc|government|court|microsoft|apple|support|customs|paypal|amazon|بانک|پلیس|مالیات|البنك|الشرطة|بینک|پولیس|銀行|警察|은행|पुलिस)/i.test(identity)
+  ) {
     reasons.push({ code: 'caller_spoof_risk' });
     reasons.push({ code: 'caller_official_unconfirmed', detail: identity });
-    riskPoints += 15;
+    signals.push(makeSignal('caller_spoof_risk', 'weak', 18, 'Claimed official identity unverified on incoming call', identity));
   } else if (!asksSensitive && !urgent) {
     reasons.push({ code: 'caller_no_red_flags' });
   }
@@ -678,7 +613,8 @@ export function analyzeCaller(input: CallerInput, t: TranslationPack): CheckResu
   // Always remind honestly about future backend voice-clone detection
   reasons.push({ code: 'caller_future_audio' });
 
-  const verdict = scoreToVerdict(riskPoints, false, false);
+  const scoreBreakdown = computeWeightedVerdict(signals, false, ['live_voice_clone_audio']);
+  const verdict = scoreBreakdown.verdict;
 
   return {
     id: makeId(),
@@ -702,6 +638,7 @@ export function analyzeCaller(input: CallerInput, t: TranslationPack): CheckResu
     reasonKeys: reasons,
     recommendationKey: getRecommendationKey(verdict),
     technicalDetails: details,
+    scoreBreakdown,
   };
 }
 
@@ -710,8 +647,8 @@ export function analyzePayment(input: PaymentInput, t: TranslationPack): CheckRe
   const amountNum = Number.parseFloat(input.amount.replace(/[^0-9.]/g, ''));
   const ref = input.reference.trim();
   const reasons: ReasonEntry[] = [];
+  const signals: TriggeredSignal[] = [];
   const details: { label: string; value: string }[] = [];
-  let riskPoints = 0;
 
   details.push({ label: 'Method', value: t.form.payment.methods[input.method] });
   if (!Number.isNaN(amountNum)) {
@@ -721,46 +658,52 @@ export function analyzePayment(input: PaymentInput, t: TranslationPack): CheckRe
 
   if (!recipient) {
     reasons.push({ code: 'pay_missing_recipient' });
-    riskPoints += 25;
+    signals.push(makeSignal('missing_recipient', 'weak', 20, 'Incomplete recipient details'));
   }
 
   if (input.method === 'gift_card') {
     reasons.push({ code: 'pay_gift_card' });
-    riskPoints += 70;
+    signals.push(makeSignal('irreversible_payment', 'critical', 65, 'Gift card payment (non-recoverable)'));
   } else if (input.method === 'crypto') {
     reasons.push({ code: 'pay_crypto' });
-    riskPoints += 50;
+    signals.push(makeSignal('irreversible_payment', 'strong', 48, 'Irreversible cryptocurrency transfer'));
   } else if (input.method === 'wire' || input.method === 'wallet') {
     reasons.push({ code: 'pay_irreversible_method' });
-    riskPoints += 25;
+    signals.push(makeSignal('limited_chargeback', 'weak', 22, 'Limited chargeback protection'));
   } else {
     reasons.push({ code: 'pay_bank_standard' });
   }
 
   if (input.isFirstTimeRecipient) {
     const isLarge = !Number.isNaN(amountNum) && amountNum >= 250;
-    if (isLarge || input.method === 'crypto' || input.method === 'wire') {
+    if (isLarge || input.method === 'crypto' || input.method === 'wire' || input.method === 'gift_card') {
       reasons.push({ code: 'pay_first_time_large' });
-      riskPoints += 20;
+      signals.push(makeSignal('first_time_recipient', 'moderate', 22, 'First-time payment recipient'));
     }
   }
 
-  if (/(urgent|immediately|fine|bail|ransom|customs|arrest|secret|do not tell|confidential|فوری|جریمه|عاجل|acil|dringend|urgente|срочно|紧急|至急|긴급|तत्काल)/i.test(ref)) {
+  const combinedRef = `${recipient} ${ref}`;
+  if (URGENCY_REGEX.test(combinedRef)) {
     reasons.push({ code: 'pay_urgency_reference' });
-    riskPoints += 30;
+    signals.push(makeSignal('urgency_pressure', 'moderate', 28, 'Urgency or secrecy pressure in payment note'));
+  }
+  if (OTP_REGEX.test(combinedRef) || SEED_PHRASE_REGEX.test(combinedRef)) {
+    reasons.push({ code: 'pay_urgency_reference', detail: 'OTP/seed' });
+    signals.push(makeSignal('otp_or_seed_request', 'critical', 60, 'Payment note references OTP or seed phrase'));
   }
 
   const looksOfficialUtility =
     (input.method === 'card' || input.method === 'bank_transfer') &&
     !input.isFirstTimeRecipient &&
-    riskPoints < 20 &&
+    signals.length === 0 &&
     recipient.length >= 3;
 
-  if (riskPoints < 20) {
+  if (signals.length === 0) {
     reasons.push({ code: 'pay_verified_note' });
   }
 
-  const verdict = scoreToVerdict(riskPoints, looksOfficialUtility, false);
+  const scoreBreakdown = computeWeightedVerdict(signals, looksOfficialUtility, []);
+  const verdict = scoreBreakdown.verdict;
 
   return {
     id: makeId(),
@@ -787,6 +730,7 @@ export function analyzePayment(input: PaymentInput, t: TranslationPack): CheckRe
     reasonKeys: reasons,
     recommendationKey: getRecommendationKey(verdict),
     technicalDetails: details,
+    scoreBreakdown,
   };
 }
 
@@ -799,13 +743,16 @@ export function analyzeQr(
   const context = input.context.trim();
   const notes = URL_SIGNAL_NOTES[language];
   const reasons: ReasonEntry[] = [];
+  const signals: TriggeredSignal[] = [];
   const details: { label: string; value: string }[] = [];
-  let riskPoints = 0;
   let isOfficial = false;
   let isPlainTextSafe = false;
+  let registrableDomain: string | undefined;
   let whereGoes = payload.slice(0, 90);
+  const unavailableChecks: string[] = [];
 
   if (!payload) {
+    const scoreBreakdown = computeWeightedVerdict([], false, []);
     return {
       id: makeId(),
       type: 'qr',
@@ -821,6 +768,7 @@ export function analyzeQr(
       },
       reasonKeys: [{ code: 'qr_invalid_empty' }],
       recommendationKey: 'rec_not_yet_verified',
+      scoreBreakdown,
     };
   }
 
@@ -839,17 +787,28 @@ export function analyzeQr(
     isUserinfoUrl ||
     isIdnBareUrl ||
     /^(?:xn--)?[a-z0-9.-]+\.[a-z]{2,}(?::\d+)?(?:\/|$)/i.test(lower);
-  const isAppDownload = /\.(apk|exe|dmg|msi|ipa)(\?|$)/i.test(lower);
+  const isAppDownload = /\.(apk|exe|scr|dmg|msi|ipa)(\?|$)/i.test(lower);
 
   if (isPaymentUri) {
-    const scheme = lower.split(':')[0].toUpperCase();
+    const scheme = (lower.split(':')[0] ?? 'payment').toUpperCase();
     details.push({ label: 'URI scheme', value: scheme });
     reasons.push({ code: 'qr_payment_uri', detail: scheme });
-    riskPoints += scheme === 'BITCOIN' || scheme === 'ETHEREUM' || scheme === 'SOLANA' ? 50 : 30;
+    const isCrypto = ['BITCOIN', 'ETHEREUM', 'SOLANA', 'LITECOIN'].includes(scheme);
+    signals.push(
+      makeSignal(
+        isCrypto ? 'irreversible_payment' : 'qr_payment_uri',
+        isCrypto ? 'strong' : 'moderate',
+        isCrypto ? 48 : 30,
+        isCrypto ? 'Irreversible crypto payment QR' : 'Direct payment QR request',
+        scheme
+      )
+    );
   } else if (isUrl) {
-    const urlRes = inspectUrlSignals(payload);
+    unavailableChecks.push('online_rdap_dns');
+    const urlRes = inspectUrlSignals(payload, context);
     details.push(...urlRes.details);
-    riskPoints += urlRes.riskPoints;
+    registrableDomain = urlRes.registrableDomain || undefined;
+    signals.push(...urlRes.signals);
     isOfficial = urlRes.isOfficial;
     whereGoes = formatWhereGoesForUrl(urlRes.parsed, payload.slice(0, 90), urlRes, notes);
 
@@ -889,15 +848,22 @@ export function analyzeQr(
 
   if (isAppDownload) {
     reasons.push({ code: 'qr_app_download' });
-    riskPoints += 50;
+    signals.push(makeSignal('qr_app_download', 'strong', 50, 'Direct app installer download via QR'));
   }
 
   if (context && /(parking|poster|street|metro|flyer|sticker|public|table|restaurant|cafe|park|خیابان|موقف|پارک|پبلک|парк|停车|駐車|주차|पार्किंग)/i.test(context)) {
     reasons.push({ code: 'qr_public_context' });
-    if (!isOfficial) riskPoints += 15;
+    if (!isOfficial) {
+      signals.push(makeSignal('public_qr_sticker', 'weak', 15, 'Public surface QR sticker replacement risk'));
+    }
   }
 
-  const verdict = scoreToVerdict(riskPoints, isOfficial, isPlainTextSafe && riskPoints < 15);
+  const scoreBreakdown = computeWeightedVerdict(
+    signals,
+    isOfficial || (isPlainTextSafe && signals.length === 0),
+    unavailableChecks
+  );
+  const verdict = scoreBreakdown.verdict;
 
   return {
     id: makeId(),
@@ -915,6 +881,8 @@ export function analyzeQr(
     reasonKeys: reasons,
     recommendationKey: getRecommendationKey(verdict),
     technicalDetails: details,
+    registrableDomain,
+    scoreBreakdown,
   };
 }
 
@@ -922,8 +890,8 @@ export function analyzeFile(input: FileInput, t: TranslationPack): CheckResult {
   const fileName = input.fileName.trim();
   const source = input.source?.trim() ?? '';
   const reasons: ReasonEntry[] = [];
+  const signals: TriggeredSignal[] = [];
   const details: { label: string; value: string }[] = [];
-  let riskPoints = 0;
 
   details.push({ label: 'Filename', value: fileName });
   if (input.fileSize !== undefined) {
@@ -937,38 +905,45 @@ export function analyzeFile(input: FileInput, t: TranslationPack): CheckResult {
   if (input.sha256) details.push({ label: 'SHA-256', value: `${input.sha256.slice(0, 16)}…${input.sha256.slice(-12)}` });
 
   const parts = fileName.toLowerCase().split('.').filter(Boolean);
-  const ext = parts.length > 1 ? parts[parts.length - 1] : '';
-  const prevExt = parts.length > 2 ? parts[parts.length - 2] : '';
+  const ext = parts.length > 1 ? parts[parts.length - 1] ?? '' : '';
+  const prevExt = parts.length > 2 ? parts[parts.length - 2] ?? '' : '';
 
   const isDoubleExt =
     parts.length >= 3 &&
     HIGH_RISK_FILE_EXTS.has(ext) &&
-    (SAFE_DOC_EXTS.has(prevExt) || ['doc', 'xls', 'ppt', 'invoice', 'photo'].includes(prevExt));
+    (SAFE_DOC_EXTS.has(prevExt) || ['invoice', 'photo', 'receipt', 'statement'].includes(prevExt));
 
   if (isDoubleExt) {
     reasons.push({ code: 'file_double_extension', detail: `.${prevExt}.${ext}` });
-    riskPoints += 75;
+    signals.push(makeSignal('double_extension', 'critical', 68, 'Double disguised file extension', `.${prevExt}.${ext}`));
   }
 
   if (HIGH_RISK_FILE_EXTS.has(ext)) {
     reasons.push({ code: 'file_high_risk_ext', detail: `.${ext}` });
-    riskPoints += 65;
+    signals.push(makeSignal('executable_file', 'strong', 48, 'Executable or script file type', `.${ext}`));
   } else if (MACRO_FILE_EXTS.has(ext)) {
     reasons.push({ code: 'file_macro_ext', detail: `.${ext}` });
-    riskPoints += 40;
+    signals.push(makeSignal('macro_file', 'moderate', 36, 'Macro-enabled office document', `.${ext}`));
   } else if (ARCHIVE_FILE_EXTS.has(ext)) {
     reasons.push({ code: 'file_archive_ext', detail: `.${ext}` });
-    riskPoints += 25;
+    signals.push(makeSignal('archive_file', 'weak', 22, 'Compressed archive file', `.${ext}`));
   } else if (SAFE_DOC_EXTS.has(ext)) {
     reasons.push({ code: 'file_safe_document', detail: `.${ext}` });
   } else {
     reasons.push({ code: 'file_unknown_ext', detail: ext ? `.${ext}` : 'none' });
-    riskPoints += 20;
+    signals.push(makeSignal('unknown_extension', 'weak', 18, 'Uncommon or missing file extension', ext ? `.${ext}` : 'none'));
   }
 
-  if (source && /(chat|whatsapp|telegram|unknown|email|spam|dm|stranger|message|forum|torrent|تلگرام|واتساپ|چت|پیام|مجهول|بريد|чат|陌生|メール|채팅|चैट)/i.test(source)) {
+  if (
+    source &&
+    /(chat|whatsapp|telegram|unknown|email|spam|dm|stranger|message|forum|torrent|تلگرام|واتساپ|چت|پیام|مجهول|بريد|чат|陌生|メール|채팅|चैट)/i.test(source)
+  ) {
     reasons.push({ code: 'file_untrusted_source', detail: source });
-    riskPoints += 20;
+    signals.push(makeSignal('untrusted_source', 'weak', 20, 'File received from untrusted or direct-message source', source));
+  }
+
+  if (URGENCY_REGEX.test(`${fileName} ${source}`)) {
+    signals.push(makeSignal('urgency_pressure', 'moderate', 22, 'Urgency lure in filename or delivery context'));
   }
 
   if (input.sha256) {
@@ -976,7 +951,12 @@ export function analyzeFile(input: FileInput, t: TranslationPack): CheckResult {
   }
 
   const fromOfficialStore = /(official store|app store|google play|github release|company portal|official website)/i.test(source);
-  const verdict = scoreToVerdict(riskPoints, fromOfficialStore && riskPoints < 20, SAFE_DOC_EXTS.has(ext) && riskPoints === 0 && fromOfficialStore);
+  const scoreBreakdown = computeWeightedVerdict(
+    signals,
+    fromOfficialStore && SAFE_DOC_EXTS.has(ext) && signals.length === 0,
+    ['cloud_malware_sandbox']
+  );
+  const verdict = scoreBreakdown.verdict;
 
   return {
     id: makeId(),
@@ -1004,5 +984,6 @@ export function analyzeFile(input: FileInput, t: TranslationPack): CheckResult {
     recommendationKey: getRecommendationKey(verdict),
     technicalDetails: details,
     sha256Hash: input.sha256,
+    scoreBreakdown,
   };
 }

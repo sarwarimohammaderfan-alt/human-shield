@@ -99,6 +99,13 @@ export interface OnlineRdapSummary {
   registrar?: string;
 }
 
+export interface OnlineTxtCheck {
+  available: boolean;
+  present: boolean;
+  record?: string;
+  policy?: string;
+}
+
 export interface OnlineDnsSummary {
   available: boolean;
   status?: number;
@@ -107,17 +114,40 @@ export interface OnlineDnsSummary {
   mx: string[];
   hasMailRecords: boolean;
   privateIpDetected: boolean;
+  spf?: OnlineTxtCheck;
+  dmarc?: OnlineTxtCheck;
 }
 
 export interface OnlineCheckIntel {
   domain: string;
+  apexDomain?: string;
   checkedAt: string;
   cached: boolean;
   rdap: OnlineRdapSummary;
   dns: OnlineDnsSummary;
   riskSignals: string[];
+  unavailableChecks?: string[];
   privacyNote?: string;
   disclaimer?: string;
+}
+
+export type SignalSeverity = 'weak' | 'moderate' | 'strong' | 'critical';
+
+export interface TriggeredSignal {
+  id: string;
+  severity: SignalSeverity;
+  weight: number;
+  label: string;
+  detail?: string;
+}
+
+export interface ScoreBreakdown {
+  score: number;
+  rawScore: number;
+  cappedBy?: 'single_weak_signal' | 'requires_multi_signal';
+  verdict: VerdictStatus;
+  signals: TriggeredSignal[];
+  unavailableChecks: string[];
 }
 
 export interface CheckResult {
@@ -132,6 +162,8 @@ export interface CheckResult {
   recommendationKey: RecommendationKey;
   technicalDetails?: { label: string; value: string }[];
   sha256Hash?: string;
+  registrableDomain?: string;
+  scoreBreakdown?: ScoreBreakdown;
   onlineIntel?: OnlineCheckIntel;
   onlineFallback?: boolean;
 }

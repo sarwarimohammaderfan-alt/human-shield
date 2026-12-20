@@ -67,6 +67,13 @@ export interface RdapSummary {
   registrar?: string;
 }
 
+export interface TxtCheckSummary {
+  available: boolean;
+  present: boolean;
+  record?: string;
+  policy?: string;
+}
+
 export interface DnsSummary {
   available: boolean;
   status?: number;
@@ -75,14 +82,18 @@ export interface DnsSummary {
   mx: string[];
   hasMailRecords: boolean;
   privateIpDetected: boolean;
+  spf: TxtCheckSummary;
+  dmarc: TxtCheckSummary;
 }
 
 export interface InspectCoreData {
   domain: string;
+  apexDomain: string;
   checkedAt: string;
   rdap: RdapSummary;
   dns: DnsSummary;
   riskSignals: string[];
+  unavailableChecks: string[];
 }
 
 export interface InspectResponse extends InspectCoreData {
@@ -132,6 +143,47 @@ const BLOCKED_SUFFIXES = [
   '.example',
   '.onion',
 ];
+
+const MULTI_PART_SUFFIXES = new Set([
+  'co.uk', 'org.uk', 'gov.uk', 'ac.uk', 'me.uk', 'net.uk', 'ltd.uk', 'plc.uk',
+  'com.au', 'net.au', 'org.au', 'gov.au', 'edu.au', 'id.au',
+  'co.nz', 'org.nz', 'net.nz', 'gov.nz', 'ac.nz',
+  'co.jp', 'or.jp', 'ne.jp', 'go.jp', 'ac.jp', 'gr.jp',
+  'co.kr', 'or.kr', 'go.kr', 'ac.kr', 'ne.kr',
+  'com.br', 'org.br', 'net.br', 'gov.br', 'edu.br',
+  'co.in', 'net.in', 'org.in', 'gov.in', 'ac.in', 'nic.in',
+  'com.tr', 'org.tr', 'net.tr', 'gov.tr', 'edu.tr', 'bel.tr',
+  'com.mx', 'org.mx', 'net.mx', 'gov.mx', 'edu.mx',
+  'com.cn', 'org.cn', 'net.cn', 'gov.cn', 'edu.cn',
+  'com.sg', 'org.sg', 'net.sg', 'gov.sg', 'edu.sg',
+  'co.za', 'org.za', 'net.za', 'gov.za', 'ac.za',
+  'com.ar', 'org.ar', 'gov.ar', 'edu.ar',
+  'co.il', 'org.il', 'gov.il', 'ac.il',
+  'com.hk', 'org.hk', 'gov.hk', 'edu.hk',
+  'com.tw', 'org.tw', 'gov.tw', 'edu.tw',
+  'co.id', 'or.id', 'go.id', 'ac.id',
+  'co.th', 'or.th', 'go.th', 'ac.th',
+  'com.my', 'org.my', 'gov.my', 'edu.my',
+  'com.ph', 'org.ph', 'gov.ph', 'edu.ph',
+  'com.vn', 'org.vn', 'gov.vn', 'edu.vn',
+  'com.eg', 'org.eg', 'gov.eg',
+  'com.sa', 'org.sa', 'gov.sa',
+  'com.ua', 'org.ua', 'gov.ua',
+  'com.pl', 'org.pl', 'gov.pl',
+  'co.ir', 'org.ir', 'gov.ir', 'ac.ir', 'net.ir',
+  'eu.org',
+]);
+
+export function extractApexDomain(hostname: string): string {
+  const clean = hostname.toLowerCase().trim().replace(/\.$/, '');
+  const labels = clean.split('.').filter(Boolean);
+  if (labels.length <= 2) return labels.join('.');
+  const lastTwo = `${labels[labels.length - 2]}.${labels[labels.length - 1]}`;
+  if (MULTI_PART_SUFFIXES.has(lastTwo) && labels.length >= 3) {
+    return `${labels[labels.length - 3]}.${lastTwo}`;
+  }
+  return lastTwo;
+}
 
 const SHA256_REGEX = /^[a-fA-F0-9]{64}$/;
 const DNS_LABEL_REGEX = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -516,7 +568,7 @@ async function fetchRdapInfo(domain: string): Promise<RdapSummary> {
   }
 }
 
-async function queryDohType(domain: string, type: 'A' | 'AAAA' | 'MX'): Promise<DnsJsonResponse | null> {
+async function queryDohType(domain: string, type: 'A' | 'AAAA' | 'MX' | 'TXT'): Promise<DnsJsonResponse | null> {
   const url = `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(domain)}&type=${type}`;
   try {
     const response = await fetchWithTimeout(
@@ -535,14 +587,68 @@ async function queryDohType(domain: string, type: 'A' | 'AAAA' | 'MX'): Promise<
   }
 }
 
-async function fetchDnsInfo(domain: string): Promise<DnsSummary> {
-  const [aRes, aaaaRes, mxRes] = await Promise.all([
+function unquoteTxtData(raw: string): string {
+  // Cloudflare DoH TXT answers may contain segmented quoted strings: "v=spf1 " "include:..."
+  const matches = raw.match(/"((?:\\.|[^"\\])*)"/g);
+  if (matches && matches.length > 0) {
+    return matches
+      .map((seg) => seg.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, '\\'))
+      .join('');
+  }
+  return raw.replace(/^"|"$/g, '').trim();
+}
+
+function parseSpfFromTxt(res: DnsJsonResponse | null): TxtCheckSummary {
+  if (!res) {
+    return { available: false, present: false };
+  }
+  const records = (res.Answer ?? [])
+    .filter((rec) => rec.type === 16 && typeof rec.data === 'string')
+    .map((rec) => unquoteTxtData(rec.data!));
+  const spf = records.find((txt) => /^v=spf1(?:\s|$)/i.test(txt.trim()));
+  if (!spf) {
+    return { available: true, present: false };
+  }
+  return {
+    available: true,
+    present: true,
+    record: spf.trim().slice(0, 220),
+  };
+}
+
+function parseDmarcFromTxt(res: DnsJsonResponse | null): TxtCheckSummary {
+  if (!res) {
+    return { available: false, present: false };
+  }
+  const records = (res.Answer ?? [])
+    .filter((rec) => rec.type === 16 && typeof rec.data === 'string')
+    .map((rec) => unquoteTxtData(rec.data!));
+  const dmarc = records.find((txt) => /^v=DMARC1(?:\s|;|$)/i.test(txt.trim()));
+  if (!dmarc) {
+    return { available: true, present: false };
+  }
+  const policyMatch = dmarc.match(/(?:^|;)\s*p\s*=\s*(none|quarantine|reject)\b/i);
+  return {
+    available: true,
+    present: true,
+    record: dmarc.trim().slice(0, 220),
+    policy: policyMatch?.[1]?.toLowerCase(),
+  };
+}
+
+async function fetchDnsInfo(domain: string, apexDomain: string): Promise<DnsSummary> {
+  const [aRes, aaaaRes, mxRes, spfRes, dmarcRes] = await Promise.all([
     queryDohType(domain, 'A'),
     queryDohType(domain, 'AAAA'),
     queryDohType(domain, 'MX'),
+    queryDohType(apexDomain, 'TXT'),
+    queryDohType(`_dmarc.${apexDomain}`, 'TXT'),
   ]);
 
-  if (!aRes && !aaaaRes && !mxRes) {
+  const spf = parseSpfFromTxt(spfRes);
+  const dmarc = parseDmarcFromTxt(dmarcRes);
+
+  if (!aRes && !aaaaRes && !mxRes && !spfRes && !dmarcRes) {
     return {
       available: false,
       a: [],
@@ -550,6 +656,8 @@ async function fetchDnsInfo(domain: string): Promise<DnsSummary> {
       mx: [],
       hasMailRecords: false,
       privateIpDetected: false,
+      spf,
+      dmarc,
     };
   }
 
@@ -573,33 +681,66 @@ async function fetchDnsInfo(domain: string): Promise<DnsSummary> {
     aaaa.some((ip) => isPrivateOrReservedIpv6(ip));
 
   return {
-    available: true,
+    available: Boolean(aRes || aaaaRes || mxRes),
     status: aRes?.Status ?? aaaaRes?.Status ?? mxRes?.Status,
     a,
     aaaa,
     mx,
     hasMailRecords: mx.length > 0,
     privateIpDetected,
+    spf,
+    dmarc,
   };
 }
 
-function buildRiskSignals(rdap: RdapSummary, dns: DnsSummary): string[] {
-  const signals: string[] = [];
+function buildRiskSignals(rdap: RdapSummary, dns: DnsSummary): {
+  riskSignals: string[];
+  unavailableChecks: string[];
+} {
+  const riskSignals: string[] = [];
+  const unavailableChecks: string[] = [];
+
   if (rdap.isNewlyRegistered) {
-    signals.push('rdap_new_domain');
+    riskSignals.push('rdap_new_domain');
   } else if (!rdap.available) {
-    signals.push('rdap_unavailable');
+    riskSignals.push('rdap_unavailable');
+    unavailableChecks.push('rdap');
   }
-  if (dns.privateIpDetected) {
-    signals.push('dns_private_ip');
+
+  if (!dns.available) {
+    unavailableChecks.push('dns_a_aaaa_mx');
+  } else {
+    if (dns.privateIpDetected) {
+      riskSignals.push('dns_private_ip');
+    }
+    if (dns.a.length === 0 && dns.aaaa.length === 0) {
+      riskSignals.push('dns_no_address_records');
+    }
+    if (dns.hasMailRecords) {
+      riskSignals.push('dns_mx_present');
+    }
   }
-  if (dns.available && dns.a.length === 0 && dns.aaaa.length === 0) {
-    signals.push('dns_no_address_records');
+
+  if (!dns.spf.available) {
+    unavailableChecks.push('dns_spf');
+  } else if (dns.spf.present) {
+    riskSignals.push('spf_present');
+  } else {
+    riskSignals.push('spf_missing');
   }
-  if (dns.hasMailRecords) {
-    signals.push('dns_mx_present');
+
+  if (!dns.dmarc.available) {
+    unavailableChecks.push('dns_dmarc');
+  } else if (dns.dmarc.present) {
+    riskSignals.push('dmarc_present');
+    if (dns.dmarc.policy === 'none') {
+      riskSignals.push('dmarc_policy_none');
+    }
+  } else {
+    riskSignals.push('dmarc_missing');
   }
-  return signals;
+
+  return { riskSignals, unavailableChecks };
 }
 
 function getDefaultCache(): Cache | null {
@@ -744,16 +885,20 @@ async function handleInspectRequest(request: Request): Promise<Response> {
   }
 
   if (!coreData) {
+    const apexDomain = extractApexDomain(domain);
     const [rdap, dns] = await Promise.all([
-      fetchRdapInfo(domain),
-      fetchDnsInfo(domain),
+      fetchRdapInfo(apexDomain),
+      fetchDnsInfo(domain, apexDomain),
     ]);
+    const { riskSignals, unavailableChecks } = buildRiskSignals(rdap, dns);
     coreData = {
       domain,
+      apexDomain,
       checkedAt: new Date().toISOString(),
       rdap,
       dns,
-      riskSignals: buildRiskSignals(rdap, dns),
+      riskSignals,
+      unavailableChecks,
     };
 
     if (cache) {

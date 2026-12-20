@@ -3,9 +3,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { CheckResult, CheckType, LanguageCode, PlanId } from './types';
 import { getLanguageMeta, getTranslations } from './i18n';
+import { analyzeLink, analyzeMessage } from './utils/analyzer';
+import {
+  parseShareTargetSearch,
+  stripShareTargetParams,
+  type SharedTargetPayload,
+} from './utils/shareTarget';
 import {
   loadHistory,
   loadLanguage,
@@ -32,6 +38,8 @@ export default function App() {
   const [history, setHistory] = useState<CheckResult[]>(() => loadHistory());
   const [selectedPlan, setSelectedPlan] = useState<PlanId>(() => loadPlan());
   const [isPricingOpen, setIsPricingOpen] = useState(false);
+  const [sharedPayload, setSharedPayload] = useState<SharedTargetPayload | null>(null);
+  const handledShareRef = useRef(false);
 
   const langMeta = getLanguageMeta(language);
   const t = getTranslations(language);
@@ -42,6 +50,33 @@ export default function App() {
     document.documentElement.lang = langMeta.code;
     saveLanguage(language);
   }, [langMeta.code, langMeta.dir, language]);
+
+  // Handle Web Share Target launch params safely as plain text once on load
+  useEffect(() => {
+    if (handledShareRef.current) return;
+    handledShareRef.current = true;
+
+    const payload = parseShareTargetSearch(window.location.search);
+    if (!payload) return;
+
+    const cleanedUrl = stripShareTargetParams(
+      window.location.pathname,
+      window.location.search,
+      window.location.hash
+    );
+    window.history.replaceState(null, '', cleanedUrl);
+
+    setActiveType(payload.type);
+    setSharedPayload(payload);
+
+    const checkResult =
+      payload.type === 'link'
+        ? analyzeLink({ url: payload.url, claimedSender: payload.claimedSender }, t, language)
+        : analyzeMessage({ sender: payload.sender, text: payload.text }, t, language);
+
+    handleResult(checkResult);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleSelectPlan = (plan: PlanId) => {
     setSelectedPlan(plan);
@@ -132,6 +167,7 @@ export default function App() {
                 t={t}
                 language={language}
                 activeType={activeType}
+                sharedPayload={sharedPayload}
                 onResult={handleResult}
                 onClearResult={() => setCurrentResult(null)}
               />

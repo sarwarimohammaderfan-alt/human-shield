@@ -246,6 +246,58 @@ export function EvaluationPanel({ t, language, result }: EvaluationPanelProps) {
         </div>
       </div>
 
+      {/* Transparent weighted risk score & triggered signals */}
+      {result.scoreBreakdown && (
+        <div className="border-t border-slate-100 pt-4">
+          <div className="flex items-baseline justify-between gap-2 mb-2">
+            <h4 className="text-xs font-semibold text-slate-700">{onlineCopy.scoreTitle}</h4>
+            <span className="text-xs font-mono tabular-nums text-slate-800">
+              {result.scoreBreakdown.score} {onlineCopy.scoreOutOf}
+            </span>
+          </div>
+
+          {result.scoreBreakdown.cappedBy && (
+            <p className="mb-2 text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded-md px-2.5 py-1.5">
+              {result.scoreBreakdown.cappedBy === 'single_weak_signal'
+                ? onlineCopy.cappedWeakNote
+                : onlineCopy.cappedMultiNote}
+            </p>
+          )}
+
+          {result.scoreBreakdown.signals.length > 0 ? (
+            <ul className="space-y-1 text-xs text-slate-700">
+              {result.scoreBreakdown.signals.map((sig, i) => (
+                <li
+                  key={`${sig.id}_${i}`}
+                  className="flex items-baseline justify-between gap-2 py-0.5 border-b border-slate-50 last:border-b-0"
+                >
+                  <span className="min-w-0 break-words">
+                    <span className="font-medium text-slate-800">{sig.label}</span>
+                    {sig.detail && (
+                      <span className="ms-1.5 font-mono text-[11px] text-slate-500 break-all">
+                        ({sig.detail})
+                      </span>
+                    )}
+                  </span>
+                  <span className="shrink-0 font-mono text-[11px] text-slate-500 tabular-nums whitespace-nowrap">
+                    {onlineCopy.severityLabels[sig.severity]} · +{sig.weight}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-xs text-slate-500">{onlineCopy.noSignals}</p>
+          )}
+
+          {result.scoreBreakdown.unavailableChecks.length > 0 && (
+            <p className="mt-2 text-[11px] text-slate-500">
+              <span className="font-medium">{onlineCopy.unavailableTitle}: </span>
+              <span className="font-mono">{result.scoreBreakdown.unavailableChecks.join(', ')}</span>
+            </p>
+          )}
+        </div>
+      )}
+
       {/* 4-Factor evaluation panel */}
       <div className="border-t border-slate-100 pt-4">
         <h4 className="text-sm font-semibold text-slate-900 mb-2.5">
@@ -359,6 +411,13 @@ export function EvaluationPanel({ t, language, result }: EvaluationPanelProps) {
               )}
 
             <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5">
+              {result.onlineIntel.apexDomain && (
+                <div className="flex items-baseline gap-2 min-w-0 sm:col-span-2">
+                  <dt className="text-slate-500 shrink-0">{onlineCopy.apexDomainLabel}:</dt>
+                  <dd className="font-mono text-slate-800 truncate">{result.onlineIntel.apexDomain}</dd>
+                </div>
+              )}
+
               {result.onlineIntel.rdap.available && result.onlineIntel.rdap.ageDays !== undefined ? (
                 <div className="flex items-baseline gap-2 min-w-0">
                   <dt className="text-slate-500 shrink-0">{onlineCopy.rdapAgeLabel}:</dt>
@@ -418,6 +477,32 @@ export function EvaluationPanel({ t, language, result }: EvaluationPanelProps) {
                   <dt className="text-slate-500 shrink-0">{onlineCopy.dnsLabelMX}:</dt>
                   <dd className="font-mono text-slate-800 truncate" title={result.onlineIntel.dns.mx.join(', ')}>
                     {result.onlineIntel.dns.mx.slice(0, 2).join(', ')}
+                  </dd>
+                </div>
+              )}
+
+              {result.onlineIntel.dns.spf && (
+                <div className="flex items-baseline gap-2 min-w-0">
+                  <dt className="text-slate-500 shrink-0">{onlineCopy.dnsLabelSpf}:</dt>
+                  <dd className="text-slate-800">
+                    {!result.onlineIntel.dns.spf.available
+                      ? onlineCopy.dnsUnavailable
+                      : result.onlineIntel.dns.spf.present
+                      ? onlineCopy.dnsPresent
+                      : onlineCopy.dnsMissing}
+                  </dd>
+                </div>
+              )}
+
+              {result.onlineIntel.dns.dmarc && (
+                <div className="flex items-baseline gap-2 min-w-0">
+                  <dt className="text-slate-500 shrink-0">{onlineCopy.dnsLabelDmarc}:</dt>
+                  <dd className="text-slate-800">
+                    {!result.onlineIntel.dns.dmarc.available
+                      ? onlineCopy.dnsUnavailable
+                      : result.onlineIntel.dns.dmarc.present
+                      ? `${onlineCopy.dnsPresent}${result.onlineIntel.dns.dmarc.policy ? ` (p=${result.onlineIntel.dns.dmarc.policy})` : ''}`
+                      : onlineCopy.dnsMissing}
                   </dd>
                 </div>
               )}
