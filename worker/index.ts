@@ -268,10 +268,17 @@ function isPrivateOrReservedIpv6(rawIp: string): boolean {
     return true;
   }
 
-  // IPv4-mapped (::ffff:a.b.c.d)
+  // IPv4-mapped (::ffff:a.b.c.d or ::ffff:hhll:hhll)
   const v4Mapped = lower.match(/::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
   if (v4Mapped && v4Mapped[1]) {
     return isPrivateOrReservedIpv4(v4Mapped[1]);
+  }
+  const v4MappedHex = lower.match(/::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if (v4MappedHex && v4MappedHex[1] && v4MappedHex[2]) {
+    const hi = parseInt(v4MappedHex[1], 16);
+    const lo = parseInt(v4MappedHex[2], 16);
+    const dotted = `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+    return isPrivateOrReservedIpv4(dotted);
   }
 
   // Unique local addresses fc00::/7 (fc.. / fd..)

@@ -9,6 +9,49 @@ export default defineConfig(() => {
     plugins: [
       react(),
       tailwindcss(),
+      {
+        name: 'pwa-mime-headers',
+        configureServer(server) {
+          server.middlewares.use((req, res, next) => {
+            const pathname = (req.url ?? '').split('?')[0];
+            if (pathname === '/sw.js' && (req.method === 'GET' || req.method === 'HEAD')) {
+              const swPath = path.resolve(__dirname, 'public/sw.js');
+              if (fs.existsSync(swPath)) {
+                const body = fs.readFileSync(swPath);
+                res.statusCode = 200;
+                res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+                res.setHeader('Cache-Control', 'no-cache');
+                res.setHeader('Content-Length', String(body.length));
+                res.end(req.method === 'HEAD' ? undefined : body);
+                return;
+              }
+            } else if (pathname === '/manifest.webmanifest') {
+              res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+            }
+            next();
+          });
+        },
+        configurePreviewServer(server) {
+          server.middlewares.use((req, res, next) => {
+            const pathname = (req.url ?? '').split('?')[0];
+            if (pathname === '/sw.js' && (req.method === 'GET' || req.method === 'HEAD')) {
+              const swPath = path.resolve(__dirname, 'dist/sw.js');
+              if (fs.existsSync(swPath)) {
+                const body = fs.readFileSync(swPath);
+                res.statusCode = 200;
+                res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+                res.setHeader('Cache-Control', 'no-cache');
+                res.setHeader('Content-Length', String(body.length));
+                res.end(req.method === 'HEAD' ? undefined : body);
+                return;
+              }
+            } else if (pathname === '/manifest.webmanifest') {
+              res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+            }
+            next();
+          });
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.
