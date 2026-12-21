@@ -1,0 +1,42 @@
+name: Sign Android APK
+on:
+  workflow_dispatch:
+    inputs:
+      keystore_password:
+        description: "New keystore password (8+ chars, remember this)"
+        required: true
+
+jobs:
+  sign:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate keystore and sign APK
+        env:
+          KS_PASS: ${{ inputs.keystore_password }}
+        run: |
+          BUILD_TOOLS=$(ls -d "$ANDROID_SDK_ROOT/build-tools/"* | sort -V | tail -n 1)
+          keytool -genkeypair -v \
+            -keystore human-shield-release.jks \
+            -alias humanshield \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass "$KS_PASS" -keypass "$KS_PASS" \
+            -dname "CN=HUMAN SHIELD, O=HUMAN SHIELD, C=AF"
+          "$BUILD_TOOLS/zipalign" -f -p 4 "HUMAN SHIELD-unsigned.apk" aligned.apk
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks human-shield-release.jks \
+            --ks-key-alias humanshield \
+            --ks-pass env:KS_PASS \
+            --key-pass env:KS_PASS \
+            --out human-shield-signed.apk \
+            aligned.apk
+          "$BUILD_TOOLS/apksigner" verify --verbose human-shield-signed.apk
+
+      - name: Upload signed APK and keystore
+        uses: actions/upload-artifact@v4
+        with:
+          name: human-shield-signed-package
+          path: |
+            human-shield-signed.apk
+            human-shield-release.jks
